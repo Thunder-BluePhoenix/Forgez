@@ -1,0 +1,527 @@
+"""SQLite persistence: tasks, attempts with leases, event inbox, outbox, audit.
+
+Every state change goes through ``_move``. It checks the expected state and
+revision, then writes the change, its audit row and its outbox message in one
+transaction.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+import sqlite3
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from controller.states import TRANSITIONS, Kind, State
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY, repo TEXT NOT NULL, base_branch TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  title TEXT NOT NULL,
+  requirement TEXT NOT NULL,
+  acceptance TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'DRAFT',
+  phase TEXT NOT NULL DEFAULT 'red',
+  next_kind TEXT NOT NULL DEFAULT 'write_tests',
+  revision INTEGER NOT NULL DEFAULT 1,
+  paused INTEGER NOT NULL DEFAULT 0,
+  branch TEXT NOT NULL DEFAULT '',
+  base_sha TEXT, locked_sha TEXT, head_sha TEXT, external_sha TEXT,
+  pr_number INTEGER, pr_url TEXT,
+  repair_attempts INTEGER NOT NULL DEFAULT 0,
+  review_rounds INTEGER NOT NULL DEFAULT 0,
+  run_failures INTEGER NOT NULL DEFAULT 0,
+  last_review_id INTEGER NOT NULL DEFAULT 0,
+  budget_usd REAL NOT NULL,
+  cost_usd REAL NOT NULL DEFAULT 0,
+  feedback TEXT NOT NULL DEFAULT '',
+  rejection TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  not_before REAL NOT NULL DEFAULT 0,
+  next_check_at REAL NOT NULL DEFAULT 0,
+  ci_since REAL,
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL REFERENCES tasks(id),
+  number INTEGER NOT NULL,
+  kind TEXT NOT NULL, role TEXT NOT NULL, model TEXT NOT NULL,
+  lease_token TEXT NOT NULL, lease_expires_at REAL NOT NULL,
+  base_sha TEXT, head_sha TEXT,
+  outcome TEXT, summary TEXT NOT NULL DEFAULT '',
+  usage TEXT NOT NULL DEFAULT '{}', cost_usd REAL NOT NULL DEFAULT 0,
+  started_at REAL NOT NULL, finished_at REAL,
+  UNIQUE (task_id, number)
+);
+-- One writer per task, enforced by the database and not only by the dispatcher.
+CREATE UNIQUE INDEX IF NOT EXISTS one_live_attempt ON attempts(task_id) WHERE outcome IS NULL;
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL, delivery_id TEXT NOT NULL, dedupe_key TEXT NOT NULL,
+  type TEXT NOT NULL, payload TEXT NOT NULL, payload_digest TEXT NOT NULL,
+  received_at REAL NOT NULL, processed_at REAL, result TEXT,
+  UNIQUE (source, delivery_id)
+);
+-- Gitea gives a replayed delivery a new ID, so the subject must be unique too.
+CREATE UNIQUE INDEX IF NOT EXISTS one_event_per_subject
+  ON events(source, dedupe_key) WHERE result IS NOT 'duplicate';
+CREATE TABLE IF NOT EXISTS approvals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL REFERENCES tasks(id),
+  scope_digest TEXT NOT NULL, approver TEXT NOT NULL,
+  decision TEXT NOT NULL, created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS outbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  type TEXT NOT NULL, destination TEXT NOT NULL, payload TEXT NOT NULL,
+  created_at REAL NOT NULL, sent_at REAL,
+  retry_count INTEGER NOT NULL DEFAULT 0, not_before REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL REFERENCES tasks(id),
+  at REAL NOT NULL, actor TEXT NOT NULL,
+  from_state TEXT NOT NULL, to_state TEXT NOT NULL,
+  revision INTEGER NOT NULL, head_sha TEXT, reason TEXT NOT NULL
+);
+"""
+
+Task = dict[str, Any]
+Attempt = dict[str, Any]
+
+
+class Conflict(Exception):
+    """The task moved on, so the caller's view of it is out of date."""
+
+
+class NotFound(Exception):
+    pass
+
+
+class LeaseLost(Exception):
+    """The attempt no longer owns its task and must not publish anything."""
+
+
+def task_key(task_id: int) -> str:
+    return f"FZ-{task_id:03d}"
+
+
+def scope_digest(task: Task) -> str:
+    scope = [task["project_id"], task["title"], task["requirement"], json.loads(task["acceptance"])]
+    return hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+
+
+class Store:
+    def __init__(self, path: Path, clock: Callable[[], float] = time.time) -> None:
+        self.path = path
+        self.clock = clock
+        path.parent.mkdir(parents=True, exist_ok=True)
+        db = self._connect()
+        try:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript(SCHEMA)
+        finally:
+            db.close()
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        return db
+
+    @contextmanager
+    def _tx(self) -> Iterator[sqlite3.Connection]:
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.execute("COMMIT")
+        except BaseException:
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+            raise
+        finally:
+            db.close()
+
+    def _all(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        db = self._connect()
+        try:
+            return [dict(row) for row in db.execute(sql, args)]
+        finally:
+            db.close()
+
+    def _task(self, db: sqlite3.Connection, task_id: int) -> Task:
+        row = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if row is None:
+            raise NotFound(f"no task {task_key(task_id)}")
+        return dict(row)
+
+    def _update(self, db: sqlite3.Connection, task_id: int, **values: Any) -> None:
+        # Column names come from this package only, never from a request.
+        columns = ", ".join(f"{name}=?" for name in values)
+        db.execute(f"UPDATE tasks SET {columns} WHERE id=?", (*values.values(), task_id))
+
+    def _move(
+        self,
+        db: sqlite3.Connection,
+        task: Task,
+        path: tuple[State, ...],
+        actor: str,
+        reason: str,
+        **updates: Any,
+    ) -> Task:
+        now = self.clock()
+        state, revision = State(task["state"]), task["revision"]
+        head_sha = updates.get("head_sha", task["head_sha"])
+        for target in path:
+            if target not in TRANSITIONS[state]:
+                raise Conflict(f"{task_key(task['id'])} cannot go from {state} to {target}")
+            revision += 1
+            db.execute(
+                "INSERT INTO audit (task_id, at, actor, from_state, to_state, revision, head_sha,"
+                " reason) VALUES (?,?,?,?,?,?,?,?)",
+                (task["id"], now, actor, state, target, revision, head_sha, reason),
+            )
+            message = {
+                "task": task_key(task["id"]),
+                "title": task["title"],
+                "from": state,
+                "to": target,
+                "actor": actor,
+                "reason": reason,
+                "head_sha": head_sha,
+                "pr_url": updates.get("pr_url", task["pr_url"]),
+            }
+            db.execute(
+                "INSERT INTO outbox (type, destination, payload, created_at) VALUES (?,?,?,?)",
+                ("task.transition", "notify", json.dumps(message), now),
+            )
+            state = target
+        self._update(
+            db,
+            task["id"],
+            **{
+                "state": state,
+                "revision": revision,
+                "reason": reason,
+                "updated_at": now,
+                **updates,
+            },
+        )
+        return self._task(db, task["id"])
+
+    # Tasks
+
+    def add_project(self, project_id: str, repo: str, base_branch: str) -> None:
+        with self._tx() as db:
+            db.execute(
+                "INSERT INTO projects VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET"
+                " repo=excluded.repo, base_branch=excluded.base_branch",
+                (project_id, repo, base_branch),
+            )
+
+    def create_task(
+        self,
+        project_id: str,
+        title: str,
+        requirement: str,
+        acceptance: list[str],
+        budget_usd: float,
+        actor: str,
+    ) -> Task:
+        now = self.clock()
+        with self._tx() as db:
+            cursor = db.execute(
+                "INSERT INTO tasks (project_id, title, requirement, acceptance, created_by,"
+                " budget_usd, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    project_id,
+                    title,
+                    requirement,
+                    json.dumps(acceptance),
+                    actor,
+                    budget_usd,
+                    now,
+                    now,
+                ),
+            )
+            task_id = cursor.lastrowid
+            assert task_id is not None
+            self._update(db, task_id, branch=f"forgez/fz-{task_id:03d}")
+            return self._task(db, task_id)
+
+    def task(self, task_id: int) -> Task:
+        with self._tx() as db:
+            return self._task(db, task_id)
+
+    def tasks(self) -> list[Task]:
+        return self._all("SELECT * FROM tasks ORDER BY id")
+
+    def attempts(self, task_id: int) -> list[Attempt]:
+        return self._all("SELECT * FROM attempts WHERE task_id=? ORDER BY number", task_id)
+
+    def audit(self, task_id: int) -> list[dict[str, Any]]:
+        return self._all("SELECT * FROM audit WHERE task_id=? ORDER BY id", task_id)
+
+    def move(
+        self, task: Task, *path: State, actor: str = "controller", reason: str, **updates: Any
+    ) -> Task:
+        """Transition a task, provided nobody changed it since ``task`` was read."""
+        with self._tx() as db:
+            current = self._task(db, task["id"])
+            if (current["state"], current["revision"]) != (task["state"], task["revision"]):
+                raise Conflict(
+                    f"{task_key(task['id'])} is {current['state']}"
+                    f" at revision {current['revision']}"
+                )
+            return self._move(db, current, path, actor, reason, **updates)
+
+    def approve(self, task_id: int, revision: int, approver: str) -> Task:
+        with self._tx() as db:
+            task = self._task(db, task_id)
+            if task["revision"] != revision:
+                raise Conflict(f"{task_key(task_id)} is at revision {task['revision']}")
+            task = self._move(db, task, (State.APPROVED, State.QUEUED), approver, "scope approved")
+            db.execute(
+                "INSERT INTO approvals (task_id, scope_digest, approver, decision, created_at)"
+                " VALUES (?,?,?,?,?)",
+                (task_id, scope_digest(task), approver, "approved", self.clock()),
+            )
+            return task
+
+    def scope_is_approved(self, task: Task) -> bool:
+        rows = self._all(
+            "SELECT 1 FROM approvals WHERE task_id=? AND scope_digest=? AND decision='approved'",
+            task["id"],
+            scope_digest(task),
+        )
+        return bool(rows)
+
+    def set_paused(self, task_id: int, paused: bool) -> Task:
+        with self._tx() as db:
+            self._task(db, task_id)
+            self._update(db, task_id, paused=int(paused), updated_at=self.clock())
+            return self._task(db, task_id)
+
+    def cancel(self, task_id: int, actor: str) -> Task:
+        with self._tx() as db:
+            task = self._move(
+                db, self._task(db, task_id), (State.CANCELLED,), actor, "cancelled by operator"
+            )
+            # Closing the attempt revokes its lease; the worker sees that and stops.
+            db.execute(
+                "UPDATE attempts SET outcome='cancelled', finished_at=?"
+                " WHERE task_id=? AND outcome IS NULL",
+                (self.clock(), task_id),
+            )
+            return task
+
+    # Leases
+
+    def acquire(
+        self, max_live: int, lease_seconds: float, describe: Callable[[Kind], tuple[str, str]]
+    ) -> tuple[Task, Attempt] | None:
+        """Lease the oldest ready task and open an attempt for it."""
+        now = self.clock()
+        with self._tx() as db:
+            live = db.execute("SELECT count(*) FROM attempts WHERE outcome IS NULL").fetchone()[0]
+            if live >= max_live:
+                return None
+            row = db.execute(
+                "SELECT * FROM tasks WHERE state='QUEUED' AND paused=0 AND not_before<=?"
+                " ORDER BY updated_at, id LIMIT 1",
+                (now,),
+            ).fetchone()
+            if row is None:
+                return None
+            task = dict(row)
+            kind = Kind(task["next_kind"])
+            role, model = describe(kind)
+            number = (
+                db.execute(
+                    "SELECT count(*) FROM attempts WHERE task_id=?", (task["id"],)
+                ).fetchone()[0]
+                + 1
+            )
+            task = self._move(
+                db, task, (State.RUNNING,), "controller", f"attempt {number}: {kind} ({model})"
+            )
+            cursor = db.execute(
+                "INSERT INTO attempts (task_id, number, kind, role, model, lease_token,"
+                " lease_expires_at, started_at) VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    task["id"],
+                    number,
+                    kind,
+                    role,
+                    model,
+                    secrets.token_hex(16),
+                    now + lease_seconds,
+                    now,
+                ),
+            )
+            attempt = db.execute(
+                "SELECT * FROM attempts WHERE id=?", (cursor.lastrowid,)
+            ).fetchone()
+            return task, dict(attempt)
+
+    def _held(self, db: sqlite3.Connection, attempt: Attempt) -> None:
+        row = db.execute(
+            "SELECT 1 FROM attempts WHERE id=? AND lease_token=? AND outcome IS NULL",
+            (attempt["id"], attempt["lease_token"]),
+        ).fetchone()
+        if row is None:
+            raise LeaseLost(f"attempt {attempt['id']} no longer holds its lease")
+
+    def heartbeat(self, attempt: Attempt, lease_seconds: float) -> None:
+        with self._tx() as db:
+            self._held(db, attempt)
+            db.execute(
+                "UPDATE attempts SET lease_expires_at=? WHERE id=?",
+                (self.clock() + lease_seconds, attempt["id"]),
+            )
+
+    def record_start(self, attempt: Attempt, task_base: str, parent: str) -> None:
+        with self._tx() as db:
+            self._held(db, attempt)
+            db.execute("UPDATE attempts SET base_sha=? WHERE id=?", (parent, attempt["id"]))
+            self._update(db, attempt["task_id"], base_sha=task_base)
+
+    def record_intent(self, attempt: Attempt, head_sha: str) -> None:
+        """Remember the commit before pushing it, so a crash after the push is recoverable."""
+        with self._tx() as db:
+            self._held(db, attempt)
+            db.execute("UPDATE attempts SET head_sha=? WHERE id=?", (head_sha, attempt["id"]))
+
+    def record_usage(
+        self, attempt: Attempt, usage: dict[str, Any], cost_usd: float, summary: str
+    ) -> None:
+        """Book spend. This holds even for a cancelled attempt: the money is gone."""
+        with self._tx() as db:
+            db.execute(
+                "UPDATE attempts SET usage=?, cost_usd=?, summary=? WHERE id=?",
+                (json.dumps(usage), cost_usd, summary, attempt["id"]),
+            )
+            db.execute(
+                "UPDATE tasks SET cost_usd=cost_usd+? WHERE id=?", (cost_usd, attempt["task_id"])
+            )
+
+    def finish(
+        self, attempt: Attempt, outcome: str, *path: State, reason: str, **updates: Any
+    ) -> Task:
+        """Close the attempt and move its task, only while the lease is still held."""
+        with self._tx() as db:
+            self._held(db, attempt)
+            db.execute(
+                "UPDATE attempts SET outcome=?, finished_at=? WHERE id=?",
+                (outcome, self.clock(), attempt["id"]),
+            )
+            task = self._task(db, attempt["task_id"])
+            return self._move(db, task, path, "controller", reason, **updates)
+
+    def expired_attempts(self) -> list[Attempt]:
+        return self._all(
+            "SELECT * FROM attempts WHERE outcome IS NULL AND lease_expires_at<=?", self.clock()
+        )
+
+    def expire_all_leases(self) -> None:
+        """At startup every open attempt belongs to a process that is gone."""
+        with self._tx() as db:
+            db.execute("UPDATE attempts SET lease_expires_at=0 WHERE outcome IS NULL")
+
+    # Reconciliation schedule
+
+    def due_for_check(self) -> list[Task]:
+        return self._all(
+            "SELECT * FROM tasks WHERE pr_number IS NOT NULL AND next_check_at<=?"
+            " AND state NOT IN ('RUNNING','MERGED','CANCELLED') ORDER BY id",
+            self.clock(),
+        )
+
+    def schedule_check(self, task_id: int, at: float) -> None:
+        with self._tx() as db:
+            self._update(db, task_id, next_check_at=at)
+
+    # Event inbox
+
+    def add_event(
+        self,
+        source: str,
+        delivery_id: str,
+        dedupe_key: str,
+        type_: str,
+        payload: dict[str, Any],
+        digest: str,
+    ) -> bool:
+        """Store an event once. Returns False for a repeat of the delivery or its subject."""
+        now = self.clock()
+        with self._tx() as db:
+            if db.execute(
+                "SELECT 1 FROM events WHERE source=? AND delivery_id=?", (source, delivery_id)
+            ).fetchone():
+                return False
+            seen = db.execute(
+                "SELECT 1 FROM events WHERE source=? AND dedupe_key=?"
+                " AND result IS NOT 'duplicate'",
+                (source, dedupe_key),
+            ).fetchone()
+            db.execute(
+                "INSERT INTO events (source, delivery_id, dedupe_key, type, payload,"
+                " payload_digest, received_at, processed_at, result) VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    source,
+                    delivery_id,
+                    dedupe_key,
+                    type_,
+                    json.dumps(payload),
+                    digest,
+                    now,
+                    now if seen else None,
+                    "duplicate" if seen else None,
+                ),
+            )
+            return seen is None
+
+    def pending_events(self) -> list[dict[str, Any]]:
+        return self._all("SELECT * FROM events WHERE processed_at IS NULL ORDER BY id")
+
+    def finish_event(self, event_id: int, result: str, wake_task: int | None = None) -> None:
+        with self._tx() as db:
+            db.execute(
+                "UPDATE events SET processed_at=?, result=? WHERE id=?",
+                (self.clock(), result, event_id),
+            )
+            if wake_task is not None:
+                self._update(db, wake_task, next_check_at=0)
+
+    # Outbox
+
+    def due_messages(self) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT * FROM outbox WHERE sent_at IS NULL AND not_before<=? ORDER BY id LIMIT 50",
+            self.clock(),
+        )
+
+    def mark_sent(self, message_id: int) -> None:
+        with self._tx() as db:
+            db.execute("UPDATE outbox SET sent_at=? WHERE id=?", (self.clock(), message_id))
+
+    def mark_unsent(self, message_id: int) -> None:
+        with self._tx() as db:
+            db.execute(
+                "UPDATE outbox SET retry_count=retry_count+1,"
+                " not_before=? + min(3600, 5 << min(retry_count, 10)) WHERE id=?",
+                (self.clock(), message_id),
+            )
