@@ -1,0 +1,50 @@
+# Pilot configuration. No secrets here: *_env keys name environment variables.
+project: forge-pilot
+repo: products/forge-pilot
+base_branch: main
+
+gitea:
+  url: https://gitea.example.com   # replace
+  bot_user: forgebot
+  reviewers: [rahul]               # Gitea logins whose "request changes" reviews count
+
+# Copy these names from a commit's status list in Gitea.
+required_checks: ["Bench verification / bench-test (pull_request)"]
+test_check: "Bench verification / bench-test (pull_request)"
+# Optional separate setup job. If it fails, no repair is started.
+infra_checks: []
+
+test_paths: ["**/test_*.py"]
+protected_paths: ["pyproject.toml", "setup.cfg"]
+
+limits:
+  max_cost_per_task_usd: 5         # placeholder: choose your own cap
+  repair_attempts: 3
+  review_rounds: 4
+  concurrent_writers: 1
+  max_minutes_per_attempt: 30
+
+# One model writes the tests and another writes the code. To switch between a
+# subscription and an API key, change the profile name under roles.
+models:
+  openai-subscription:             # a login made with "omp login"; see README.md
+    model: openai-codex/gpt-6.2-sol
+    agent_dir: ~/.forgez/openai
+  openai-key:
+    model: openai/gpt-6.2-sol
+    credential_env: [OPENAI_API_KEY]
+  anthropic-key:
+    model: anthropic/claude-opus-5-6
+    credential_env: [ANTHROPIC_API_KEY]
+roles:
+  test_writer: openai-subscription
+  developer: anthropic-key
+
+omp:
+  command: [omp]
+  sandbox:
+    mode: bubblewrap               # Linux; needs the bubblewrap package
+    read_only: []                  # where OMP and Bun live, if outside /usr
+
+operators:
+  rahul: FORGEZ_TOKEN_RAHUL
