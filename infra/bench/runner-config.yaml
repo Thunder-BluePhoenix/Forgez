@@ -1,0 +1,17 @@
+# Gitea Runner settings for the forge-bench label. Run this runner on its own
+# Linux machine, with nothing on it that a job must not reach.
+runner:
+  capacity: 1                      # one Bench needs about 2 GB of memory
+  timeout: 45m
+  node_download: false             # the image has the Node.js that actions need
+  labels:
+    # In real use, name the image by digest: forge-bench@sha256:...
+    - "forge-bench:docker://forge-bench:v16.68.0"
+  envs:
+    FORGEZ_IMAGE: "forge-bench:v16.68.0"   # copied into every report; keep it equal to the label
+
+container:
+  docker_host: "-"                 # never give a job the Docker socket
+  privileged: false
+  valid_volumes: []
+  options: --memory=4g --cpus=2 --pids-limit=1024

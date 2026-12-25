@@ -1,0 +1,6 @@
+app_name = "forge_pilot"
+app_title = "Forge Pilot"
+app_publisher = "ForgeZ"
+app_description = "Synthetic pilot app"
+app_email = "forge@example.com"
+app_license = "mit"

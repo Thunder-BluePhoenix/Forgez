@@ -1,0 +1,63 @@
+# Disposable Frappe Bench for one CI job. It holds a Bench with the framework
+# installed, but no site and no database: the job script creates both every time.
+# Build it on Ubuntu 26.04, which ships the Python 3.14 and MariaDB 11.8 that
+# Frappe 16 needs.
+ARG BASE=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+FROM ${BASE}
+
+ARG TARGETARCH
+ARG NODE_VERSION=24.24.0
+ARG NODE_SHA256_AMD64=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
+ARG NODE_SHA256_ARM64=1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31
+ARG BENCH_VERSION=5.32.0
+ARG FRAPPE_TAG=v16.68.0
+ARG FRAPPE_COMMIT=1e59ebb8121933131de8bea83d58e8e6c80ac43b
+
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      build-essential ca-certificates curl git libgl1 libglib2.0-0t64 \
+      libharfbuzz-subset0 libmariadb-dev libpango-1.0-0 libpangoft2-1.0-0 \
+      mariadb-client mariadb-server pkg-config python3 python3-dev python3-venv \
+      redis-server util-linux xz-utils \
+ && rm -rf /var/lib/apt/lists/* /var/lib/mysql/*
+
+RUN case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+      amd64) arch=x64 sum="$NODE_SHA256_AMD64" ;; \
+      arm64) arch=arm64 sum="$NODE_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSLo /tmp/node.tar.xz \
+      "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${arch}.tar.xz" \
+ && echo "$sum  /tmp/node.tar.xz" | sha256sum -c - \
+ && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
+ && rm /tmp/node.tar.xz \
+ && npm install -g yarn@1.22.22
+
+RUN python3 -m venv /opt/bench-cli \
+ && /opt/bench-cli/bin/pip install --no-cache-dir "frappe-bench==${BENCH_VERSION}"
+ENV PATH=/opt/bench-cli/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# Exact versions of everything pip would otherwise choose at build time.
+COPY constraints.txt /opt/forgez/constraints.txt
+ENV UV_CONSTRAINT=/opt/forgez/constraints.txt UV_LINK_MODE=copy
+
+RUN useradd --create-home --shell /bin/bash frappe
+USER frappe
+WORKDIR /home/frappe
+RUN bench init --frappe-branch "$FRAPPE_TAG" --python python3 \
+      --skip-assets --no-backups --no-procfile bench \
+ && test "$(git -C bench/apps/frappe rev-parse HEAD)" = "$FRAPPE_COMMIT" \
+ && cd bench \
+ && bench setup requirements --dev frappe \
+ && uv pip install --python env/bin/python flit_core==3.12.0 \
+ && rm -rf ~/.cache
+
+USER root
+COPY ci/ /opt/forgez/ci/
+RUN chmod -R a+rX,go-w /opt/forgez \
+ && chmod 0755 /opt/forgez/ci/run_bench_tests.sh \
+ && python3 /opt/forgez/ci/versions.py /home/frappe/bench > /opt/forgez/image.json
+WORKDIR /
