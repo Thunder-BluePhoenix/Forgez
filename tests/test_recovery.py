@@ -1,5 +1,6 @@
 """Leases, restarts and crashes."""
 
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -102,3 +103,12 @@ def test_cancel_stops_a_running_agent_and_books_its_cost(tmp_path: Path) -> None
     assert factory.task["state"] == "CANCELLED"
     assert factory.task["cost_usd"] == pytest.approx(0.3)
     assert factory.workspace.remote_head(factory.task["branch"]) is None
+
+
+def test_a_database_from_before_project_pause_still_opens(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, repo TEXT, base_branch TEXT)")
+        db.execute("INSERT INTO projects VALUES ('pilot', 'r', 'main')")
+    Store(path)
+    assert Store(path).project("pilot")["paused"] == 0

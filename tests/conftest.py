@@ -84,6 +84,7 @@ class FakeGitea:
         self.pulls: list[dict[str, Any]] = []
         self.checks: dict[str, dict[str, tuple[str, str]]] = {}
         self.reviews: list[dict[str, Any]] = []
+        self.review_requests: list[list[str]] = []
         self.down = False
         self.lagging_head: str | None = None
 
@@ -128,6 +129,9 @@ class FakeGitea:
             return httpx.Response(201, json=self._pull(pull))
         if path == "/pulls":
             return httpx.Response(200, json=[self._pull(p) for p in self.pulls] if first else [])
+        if re.fullmatch(r"/pulls/\d+/requested_reviewers", path):
+            self.review_requests.append(json.loads(request.content)["reviewers"])
+            return httpx.Response(201, json=[])
         if match := re.fullmatch(r"/pulls/(\d+)", path):
             return httpx.Response(200, json=self._pull(self.pulls[int(match[1]) - 1]))
         if re.fullmatch(r"/pulls/\d+/reviews", path):
@@ -251,7 +255,9 @@ class Factory:
         return self.store.task(1)
 
     def states(self) -> list[str]:
-        return [row["to_state"] for row in self.store.audit(1)]
+        return [
+            row["to_state"] for row in self.store.audit(1) if row["from_state"] != row["to_state"]
+        ]
 
 
 RED = write("tests/test_name.py", "assert normalize(' a ') == 'a'\n")

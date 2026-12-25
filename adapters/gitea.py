@@ -129,6 +129,12 @@ class GiteaClient:
         response.raise_for_status()
         return response.json()
 
+    def request_review(self, number: int, reviewers: list[str]) -> None:
+        response = self._http.post(
+            f"/pulls/{number}/requested_reviewers", json={"reviewers": reviewers}
+        )
+        response.raise_for_status()
+
     def change_requests(self, number: int, after_id: int) -> list[dict[str, Any]]:
         """Undismissed "request changes" reviews newer than ``after_id``, with inline comments."""
         found = []

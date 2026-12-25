@@ -458,6 +458,10 @@ class Engine:
         self, task: Task, actor: str, note: str, rewrite_tests: bool, add_budget: float
     ) -> Task:
         """Release a stopped task, on top of whatever is on its branch now."""
+        if task["state"] not in (State.BLOCKED, State.ESCALATED):
+            raise Conflict(
+                f"{task_key(task['id'])} is {task['state']}; only a stopped task retries"
+            )
         updates = self._adopt(task) | {
             "run_failures": 0,
             "repair_attempts": 0,
@@ -487,6 +491,23 @@ class Engine:
             next_check_at=0,
             **self._adopt(task),
         )
+
+    def request_review(self, task: Task, actor: str) -> Task:
+        """Ask the listed reviewers in Gitea to look at the commit that passed CI."""
+        if task["state"] != State.REVIEW_PENDING:
+            raise Conflict(
+                f"{task_key(task['id'])} is {task['state']}; a review needs a commit that passed CI"
+            )
+        if self.gitea.pull(task["pr_number"])["head"]["sha"] != task["head_sha"]:
+            raise Conflict("the pull request has a newer commit that ForgeZ has not checked")
+        reviewers = self.config.gitea.reviewers
+        self.gitea.request_review(task["pr_number"], reviewers)
+        self.store.note(
+            task["id"],
+            actor,
+            f"review of {task['head_sha'][:10]} requested: {', '.join(reviewers)}",
+        )
+        return self.store.task(task["id"])
 
     @staticmethod
     def _adopt(task: Task) -> dict[str, Any]:

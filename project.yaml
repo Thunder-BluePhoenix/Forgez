@@ -48,3 +48,12 @@ omp:
 
 operators:
   rahul: FORGEZ_TOKEN_RAHUL
+
+# Uncomment to use the Discord bridge. README.md says where to find the IDs.
+# discord:
+#   guild_id: 0                    # the server
+#   channel_id: 0                  # commands work here; each task gets a thread here
+#   role_id: 0                     # people need this role and an entry below
+#   users:
+#     0: rahul                     # Discord user ID: name under operators
+#   controller_url: http://127.0.0.1:8080

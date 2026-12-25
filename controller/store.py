@@ -17,11 +17,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from controller.states import TRANSITIONS, Kind, State
+from controller.states import TERMINAL, TRANSITIONS, Kind, State
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (
-  id TEXT PRIMARY KEY, repo TEXT NOT NULL, base_branch TEXT NOT NULL
+  id TEXT PRIMARY KEY, repo TEXT NOT NULL, base_branch TEXT NOT NULL,
+  paused INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -98,6 +99,8 @@ CREATE TABLE IF NOT EXISTS audit (
 );
 """
 
+DRAFT_CREATED = "draft created"
+
 Task = dict[str, Any]
 Attempt = dict[str, Any]
 
@@ -132,6 +135,9 @@ class Store:
         try:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(projects)")}
+            if "paused" not in columns:  # made by an earlier version
+                db.execute("ALTER TABLE projects ADD COLUMN paused INTEGER NOT NULL DEFAULT 0")
         finally:
             db.close()
 
@@ -222,15 +228,47 @@ class Store:
         )
         return self._task(db, task["id"])
 
-    # Tasks
+    def _note(self, db: sqlite3.Connection, task: Task, actor: str, reason: str) -> None:
+        """Audit something that did not change the state."""
+        db.execute(
+            "INSERT INTO audit (task_id, at, actor, from_state, to_state, revision, head_sha,"
+            " reason) VALUES (?,?,?,?,?,?,?,?)",
+            (
+                task["id"],
+                self.clock(),
+                actor,
+                task["state"],
+                task["state"],
+                task["revision"],
+                task["head_sha"],
+                reason,
+            ),
+        )
+
+    def note(self, task_id: int, actor: str, reason: str) -> None:
+        with self._tx() as db:
+            self._note(db, self._task(db, task_id), actor, reason)
+
+    # Projects
 
     def add_project(self, project_id: str, repo: str, base_branch: str) -> None:
         with self._tx() as db:
             db.execute(
-                "INSERT INTO projects VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET"
-                " repo=excluded.repo, base_branch=excluded.base_branch",
+                "INSERT INTO projects (id, repo, base_branch) VALUES (?,?,?)"
+                " ON CONFLICT(id) DO UPDATE SET repo=excluded.repo,"
+                " base_branch=excluded.base_branch",
                 (project_id, repo, base_branch),
             )
+
+    def project(self, project_id: str) -> dict[str, Any]:
+        return self._all("SELECT * FROM projects WHERE id=?", project_id)[0]
+
+    def set_project_paused(self, project_id: str, paused: bool) -> dict[str, Any]:
+        with self._tx() as db:
+            db.execute("UPDATE projects SET paused=? WHERE id=?", (int(paused), project_id))
+        return self.project(project_id)
+
+    # Tasks
 
     def create_task(
         self,
@@ -260,7 +298,9 @@ class Store:
             task_id = cursor.lastrowid
             assert task_id is not None
             self._update(db, task_id, branch=f"forgez/fz-{task_id:03d}")
-            return self._task(db, task_id)
+            task = self._task(db, task_id)
+            self._note(db, task, actor, DRAFT_CREATED)
+            return task
 
     def task(self, task_id: int) -> Task:
         with self._tx() as db:
@@ -274,6 +314,13 @@ class Store:
 
     def audit(self, task_id: int) -> list[dict[str, Any]]:
         return self._all("SELECT * FROM audit WHERE task_id=? ORDER BY id", task_id)
+
+    def last_audit_id(self) -> int:
+        return self._all("SELECT coalesce(max(id), 0) AS id FROM audit")[0]["id"]
+
+    def audit_after(self, after: int, limit: int) -> list[dict[str, Any]]:
+        """The audit trail of every task, oldest first, for a reader that keeps its place."""
+        return self._all("SELECT * FROM audit WHERE id>? ORDER BY id LIMIT ?", after, limit)
 
     def move(
         self, task: Task, *path: State, actor: str = "controller", reason: str, **updates: Any
@@ -309,10 +356,14 @@ class Store:
         )
         return bool(rows)
 
-    def set_paused(self, task_id: int, paused: bool) -> Task:
+    def set_paused(self, task_id: int, paused: bool, actor: str) -> Task:
         with self._tx() as db:
-            self._task(db, task_id)
-            self._update(db, task_id, paused=int(paused), updated_at=self.clock())
+            task = self._task(db, task_id)
+            if task["state"] in TERMINAL:
+                raise Conflict(f"{task_key(task_id)} is already {task['state']}")
+            if bool(task["paused"]) != paused:
+                self._update(db, task_id, paused=int(paused), updated_at=self.clock())
+                self._note(db, task, actor, "paused" if paused else "resumed")
             return self._task(db, task_id)
 
     def cancel(self, task_id: int, actor: str) -> Task:
@@ -341,6 +392,7 @@ class Store:
                 return None
             row = db.execute(
                 "SELECT * FROM tasks WHERE state='QUEUED' AND paused=0 AND not_before<=?"
+                " AND project_id IN (SELECT id FROM projects WHERE paused=0)"
                 " ORDER BY updated_at, id LIMIT 1",
                 (now,),
             ).fetchone()

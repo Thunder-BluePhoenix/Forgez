@@ -20,6 +20,8 @@ def test_shipped_example_is_valid() -> None:
         {"roles": {"test_writer": "gpt", "developer": "unknown"}},
         {"gitea": {"url": "http://g", "bot_user": "bot", "reviewers": ["bot"]}},
         {"surprise": 1},
+        {"discord": {"guild_id": 1, "channel_id": 2, "role_id": 3, "users": {4: "unknown"}}},
+        {"discord": {"guild_id": 1, "channel_id": 2, "role_id": 3, "users": {}}},
     ],
 )
 def test_unsafe_config_is_refused(tmp_path: Path, change: dict) -> None:

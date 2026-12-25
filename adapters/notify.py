@@ -1,4 +1,4 @@
-"""Where outbox messages go. Discord will be another Notifier."""
+"""Where outbox messages go. Discord does not use this: its bridge reads the audit trail."""
 
 from __future__ import annotations
 
