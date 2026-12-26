@@ -53,6 +53,7 @@ class RunSpec:
     profile: ModelProfile
     max_seconds: int
     max_cost_usd: float
+    tools: tuple[str, ...] | None = None  # None: the tools in the config
 
 
 @dataclass
@@ -61,6 +62,7 @@ class RunResult:
     summary: str = ""
     cost_usd: float = 0.0
     usage: dict[str, Any] = field(default_factory=dict)
+    text: str = ""  # the agent's whole last message
 
 
 class AgentRunner(Protocol):
@@ -130,7 +132,7 @@ class OmpRunner:
             # With --no-tools, only the built-in tools named in --tools exist.
             "--no-tools",
             "--tools",
-            ",".join(self.config.tools),
+            ",".join(self.config.tools if spec.tools is None else spec.tools),
             # Nobody is there to answer a prompt; the sandbox is the boundary.
             "--approval-mode",
             "yolo",
@@ -298,7 +300,7 @@ class OmpRunner:
                 "input_tokens": seen.tokens_in,
                 "output_tokens": seen.tokens_out,
             }
-            return RunResult(status, summary[:4000], seen.cost, usage)
+            return RunResult(status, summary[:4000], seen.cost, usage, seen.text)
 
         if stopped == "cancelled":
             return result(Status.CANCELLED, stopped)

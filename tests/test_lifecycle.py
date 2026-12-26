@@ -15,11 +15,16 @@ def test_red_to_green_to_review_to_merge(factory: Factory) -> None:
     assert factory.states() == [
         "APPROVED",
         "QUEUED",
+        "RUNNING",  # the lead confirms the criteria
+        "QUEUED",
         "RUNNING",
         "PR_OPEN",
         "RED_PENDING",
         "QUEUED",
         "RUNNING",
+        "CI_PENDING",
+        "QUEUED",
+        "RUNNING",  # QA
         "CI_PENDING",
         "REVIEW_PENDING",
     ]
@@ -37,7 +42,7 @@ def test_expected_red_failure_uses_no_repair(factory: Factory) -> None:
     to_green(factory)
     assert factory.task["repair_attempts"] == 0
     assert "FIX_REQUIRED" not in factory.states()
-    assert factory.task["locked_sha"] == factory.store.attempts(1)[0]["head_sha"]
+    assert factory.task["locked_sha"] == factory.store.attempts(1)[1]["head_sha"]
 
 
 def test_red_tests_that_pass_are_refused(factory: Factory) -> None:
@@ -188,10 +193,10 @@ def test_foreign_push_stops_the_task_until_a_person_accepts_it(
 
 def test_stale_pull_request_head_is_not_a_foreign_push(factory: Factory) -> None:
     to_green(factory)
-    factory.gitea.lagging_head = factory.store.attempts(1)[0]["head_sha"]
+    factory.gitea.lagging_head = factory.store.attempts(1)[1]["head_sha"]
     assert factory.ci("success")["state"] == "CI_PENDING"
     factory.gitea.lagging_head = None
-    assert factory.tick()["state"] == "REVIEW_PENDING"
+    assert factory.ci("success")["state"] == "REVIEW_PENDING"
 
 
 def test_scope_changed_after_approval_is_not_run(factory: Factory) -> None:
@@ -261,7 +266,7 @@ def test_rewriting_tests_needs_a_person_and_moves_the_lock(factory: Factory) -> 
     factory.setup_ok()
     task = factory.ci("failure")
     assert task["state"] == "CI_PENDING"
-    assert task["locked_sha"] == factory.store.attempts(1)[2]["head_sha"]
+    assert task["locked_sha"] == factory.store.attempts(1)[3]["head_sha"]
 
 
 def test_failed_notifications_are_kept_and_retried(factory: Factory) -> None:
@@ -278,6 +283,6 @@ def test_failed_notifications_are_kept_and_retried(factory: Factory) -> None:
 def test_audit_is_kept_per_attempt(factory: Factory) -> None:
     to_green(factory)
     attempts = factory.store.attempts(1)
-    assert [a["kind"] for a in attempts] == ["write_tests", "implement"]
-    assert json.loads(attempts[0]["usage"]) == {}
+    assert [a["kind"] for a in attempts] == ["plan", "write_tests", "implement"]
+    assert json.loads(attempts[1]["usage"]) == {}
     assert factory.task["cost_usd"] == pytest.approx(0.2)
