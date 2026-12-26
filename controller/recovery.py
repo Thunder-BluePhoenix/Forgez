@@ -13,6 +13,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from adapters.gitea import GiteaClient
 from adapters.notify import LogNotifier
 from adapters.omp import OmpRunner
@@ -22,7 +24,7 @@ from controller.engine import VERBS, Engine
 from controller.service import claim, configuring
 from controller.states import TERMINAL, Kind, Phase, State
 from controller.store import Store, Task, task_key
-from controller.workspace import Workspace
+from controller.workspace import GitError, Workspace
 
 BRANCH = re.compile(r"forgez/fz-(\d+)")
 STOPPED = {State.BLOCKED, State.ESCALATED}
@@ -171,7 +173,13 @@ def main() -> None:
                 return
             with configuring():
                 engine = build_engine(config)
-            print(*(reconcile(engine) or ["no open tasks"]), sep="\n")
+            try:
+                lines = reconcile(engine)
+            except (httpx.HTTPError, GitError) as error:
+                raise SystemExit(
+                    f"Gitea could not be read, so run this again when it answers: {error}"
+                ) from None
+            print(*(lines or ["no open tasks"]), sep="\n")
     except backup.BadBackup as error:
         raise SystemExit(str(error)) from None
 
