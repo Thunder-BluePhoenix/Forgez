@@ -1,0 +1,31 @@
+{
+  "name": "forgez-dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "next dev --hostname 127.0.0.1",
+    "build": "next build && cp -r .next/static .next/standalone/.next/",
+    "start": "HOSTNAME=127.0.0.1 node .next/standalone/server.js",
+    "typecheck": "next typegen && tsc --noEmit",
+    "test": "playwright test",
+    "format": "prettier --check ."
+  },
+  "dependencies": {
+    "@fontsource-variable/archivo": "^6.0.0",
+    "next": "^16.5.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.63.0",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2"
+  }
+}

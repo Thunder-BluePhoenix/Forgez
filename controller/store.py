@@ -111,6 +111,10 @@ CREATE TABLE IF NOT EXISTS alerts (
   at REAL NOT NULL, key TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('raised', 'cleared')), message TEXT NOT NULL
 );
+-- Only a keyed digest of each session token, so a copy of this file signs nobody in.
+CREATE TABLE IF NOT EXISTS sessions (
+  digest TEXT PRIMARY KEY, operator TEXT NOT NULL, expires_at REAL NOT NULL
+);
 """
 
 # Columns that databases made by an earlier version do not have yet.
@@ -380,6 +384,15 @@ class Store:
 
     def tasks(self) -> list[Task]:
         return self._all("SELECT * FROM tasks ORDER BY id")
+
+    def stopped_in(self) -> dict[int, str]:
+        """For each stopped task, the state it was in when it stopped."""
+        rows = self._all(
+            "SELECT task_id, from_state FROM audit WHERE id IN"
+            " (SELECT max(id) FROM audit WHERE from_state<>to_state GROUP BY task_id)"
+            " AND to_state IN ('BLOCKED','ESCALATED')"
+        )
+        return {row["task_id"]: row["from_state"] for row in rows}
 
     def attempts(self, task_id: int) -> list[Attempt]:
         return self._all("SELECT * FROM attempts WHERE task_id=? ORDER BY number", task_id)
@@ -684,6 +697,41 @@ class Store:
 
     def alerts_after(self, after: int, limit: int) -> list[dict[str, Any]]:
         return self._all("SELECT * FROM alerts WHERE id>? ORDER BY id LIMIT ?", after, limit)
+
+    # Dashboard sessions
+
+    def add_session(self, digest: str, operator: str, expires_at: float) -> None:
+        with self._tx() as db:
+            db.execute("DELETE FROM sessions WHERE expires_at<=?", (self.clock(),))
+            db.execute("INSERT INTO sessions VALUES (?,?,?)", (digest, operator, expires_at))
+
+    def session(self, digest: str, operator: str) -> bool:
+        return bool(
+            self._all(
+                "SELECT 1 FROM sessions WHERE digest=? AND operator=? AND expires_at>?",
+                digest,
+                operator,
+                self.clock(),
+            )
+        )
+
+    def end_session(self, digest: str) -> None:
+        with self._tx() as db:
+            db.execute("DELETE FROM sessions WHERE digest=?", (digest,))
+
+    def end_all_sessions(self) -> None:
+        with self._tx() as db:
+            db.execute("DELETE FROM sessions")
+
+    def version(self, project_id: str) -> str:
+        """Changes whenever something that a reader of the project sees has changed."""
+        row = self._all(
+            "SELECT (SELECT max(id) FROM audit) AS audit, (SELECT max(id) FROM alerts) AS alert,"
+            " (SELECT max(id) FROM attempts) AS attempt, (SELECT sum(cost_usd) FROM tasks) AS cost,"
+            " paused, halted FROM projects WHERE id=?",
+            project_id,
+        )[0]
+        return hashlib.sha256(json.dumps(list(row.values())).encode()).hexdigest()[:16]
 
     # Recovery from a backup
 

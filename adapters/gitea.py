@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
+from urllib.parse import urljoin
 
 import httpx
 
@@ -93,6 +94,7 @@ class GiteaClient:
         self, url: str, repo: str, token: str, transport: httpx.BaseTransport | None = None
     ) -> None:
         self.repo = repo
+        self._web = f"{url.rstrip('/')}/"
         self.clone_url = f"{url.rstrip('/')}/{repo}.git"
         self._http = httpx.Client(
             base_url=f"{url.rstrip('/')}/api/v1/repos/{repo}",
@@ -224,6 +226,49 @@ class GiteaClient:
         if failed:
             return CheckResult(Verdict.FAILURE, "failed: " + ", ".join(failed), jobs)
         return CheckResult(Verdict.SUCCESS, "all required checks passed")
+
+    def evidence(self, number: int, sha: str) -> dict[str, Any]:
+        """What a person needs to judge a pull request, with the checks of one exact commit."""
+        pull = self.pull(number)
+        statuses = {s["context"]: s for s in self._pages(f"/commits/{sha}/status", "statuses")}
+        return {
+            "state": "merged" if pull["merged"] else pull["state"],
+            "head_sha": pull["head"]["sha"],
+            "checks": [self._check(status) for status in statuses.values()],
+            "files": [
+                {
+                    "path": file["filename"],
+                    "status": file["status"],
+                    "additions": file["additions"],
+                    "deletions": file["deletions"],
+                }
+                for file in self._pages(f"/pulls/{number}/files")
+            ],
+            "reviews": [
+                {
+                    "login": review["user"]["login"],
+                    "state": review["state"],
+                    "commit_id": review["commit_id"],
+                    "body": review["body"],
+                }
+                for review in self._pages(f"/pulls/{number}/reviews")
+                if review["user"] and not review["dismissed"]
+            ],
+        }
+
+    def _check(self, status: dict[str, Any]) -> dict[str, Any]:
+        state, job_id = status["status"], self._job_id(status)
+        if state == "failure" and job_id:
+            # Gitea reports a cancelled job as "failure" here; only the job says which.
+            state = self._get(f"/actions/jobs/{job_id}")["conclusion"] or state
+        # Any program with a token can set this address, so accept only a web page.
+        url = urljoin(self._web, status.get("target_url") or "")
+        return {
+            "context": status["context"],
+            "state": state,
+            "description": status.get("description") or "",
+            "url": url if url.startswith(("https://", "http://")) else self._web,
+        }
 
     @staticmethod
     def _job_id(status: dict[str, Any]) -> int | None:

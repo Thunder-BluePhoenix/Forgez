@@ -3,8 +3,8 @@
 ForgeZ is an automated software factory. This repository holds its controller, which takes an
 approved task through failing tests, an implementation, CI, bounded repairs, an independent QA check
 and human review. It also holds the [Frappe Bench test environment](infra/bench/README.md) that CI
-runs in. Agents run in Oh My Pi (OMP) and code lives in Gitea. You drive it from Discord or through
-its HTTP API.
+runs in. Agents run in Oh My Pi (OMP) and code lives in Gitea. You drive it from Discord, a
+[web dashboard](dashboard/README.md) or its HTTP API.
 
 ## How a task moves
 
@@ -212,6 +212,8 @@ api localhost:8080/tasks/1            # state, attempts, cost and audit trail
 | `GET /metrics` | Queue, leases, CI age, machine, delivery and backup age, now. |
 | `GET /report` | Each task's duration, first-pass CI, repairs, review time, cost and tokens. |
 | `GET /alerts?after={id}` | Open alerts, and those raised and cleared after that one. |
+| `POST /sessions`, `DELETE /sessions/current` | Trade an operator token for a 14-day session token, and end it. |
+| `GET /tasks/{id}/pull` | The checks, files and reviews that Gitea has for the task's pull request. |
 | `GET /healthz` | `200` while the engine moves, else `503`. Needs no token. |
 | `GET /audit?after={id}` | Every task's audit entries after that one, in order. |
 | `POST /tasks/{id}/retry` | Run the agent again on a blocked or escalated task. Takes `note`, `rewrite_tests` and `add_budget_usd`. |
@@ -221,6 +223,9 @@ including any change you made to the tests.
 
 State is in `var/forgez.db`, and each run's output is in `var/runs/`. To back up and restore the
 database, see [the operating guide](infra/host/README.md#back-up-and-restore).
+
+Each operator has an access level: `read`, `work` or `approve`. See
+[who may do what](dashboard/README.md#who-may-do-what). A command above it is answered with `403`.
 
 ## Known limits
 

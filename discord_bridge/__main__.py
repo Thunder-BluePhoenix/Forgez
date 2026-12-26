@@ -36,7 +36,9 @@ def main() -> None:
             refuse(f"{args.config} has no discord section")
         settings = config.discord
         token = secret(settings.token_env)
-        tokens = {name: secret(config.operators[name]) for name in settings.users.values()}
+        tokens = {
+            name: secret(config.operators[name].token_env) for name in settings.users.values()
+        }
         config.data_dir.mkdir(parents=True, exist_ok=True)
         config.data_dir.chmod(0o700)
     lock = claim(config.data_dir, "discord")
