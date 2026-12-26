@@ -21,13 +21,15 @@ limits:
   max_cost_per_task_usd: 5         # placeholder: choose your own cap
   repair_attempts: 3
   review_rounds: 4
+  discussion_rounds: 4             # defects QA may report before a person decides
   concurrent_writers: 1
   max_minutes_per_attempt: 30
   repeated_failures: 2             # stop sooner if this many repairs leave the same failure
   keep_run_days: 30                # then agent output is deleted
 
-# One model writes the tests and another writes the code. To switch between a
-# subscription and an API key, change the profile name under roles.
+# One model writes the tests and another writes the code. QA must use a different
+# model from the developer. To switch between a subscription and an API key, change
+# the profile name under roles.
 models:
   openai-subscription:             # a login made with "omp login"; see README.md
     model: openai-codex/gpt-6.2-sol
@@ -39,8 +41,10 @@ models:
     model: anthropic/claude-opus-5-6
     credential_env: [ANTHROPIC_API_KEY]
 roles:
+  lead: openai-subscription        # confirms the criteria and rules on defects; read-only
   test_writer: openai-subscription
   developer: anthropic-key
+  qa: openai-subscription          # checks each green commit before a person does
 
 omp:
   command: [omp]

@@ -18,7 +18,7 @@ from adapters.notify import LogNotifier
 from adapters.omp import OmpRunner
 from controller import backup
 from controller.config import Config, load_config, secret
-from controller.engine import Engine
+from controller.engine import VERBS, Engine
 from controller.service import claim, configuring
 from controller.states import TERMINAL, Kind, Phase, State
 from controller.store import Store, Task, task_key
@@ -91,7 +91,9 @@ def _match(engine: Engine, task: Task, head: str | None, pull: dict[str, Any] | 
         updates: dict[str, Any] = {
             "base_sha": None,
             "head_sha": None,
+            "spec_sha": None,
             "locked_sha": None,
+            "qa_sha": None,
             "external_sha": None,
             "phase": Phase.RED,
             "next_kind": Kind.WRITE_TESTS,
@@ -117,10 +119,11 @@ def _progress(engine: Engine, task: Task, head: str) -> dict[str, Any]:
     updates: dict[str, Any] = {"external_sha": head}
     base = task["base_sha"] or engine.workspace.remote_head(engine.config.base_branch)
     commits = engine.workspace.subjects(str(base), head)
-    red = [sha for sha, subject in commits if subject.endswith(": add failing tests")]
+    red = [sha for sha, subject in commits if subject.endswith(f": {VERBS[Kind.WRITE_TESTS]}")]
     if red and red[-1] != head:
         # The tests are already written, so a retry continues with the code.
-        updates |= {"phase": Phase.GREEN, "next_kind": Kind.IMPLEMENT, "locked_sha": red[-1]}
+        updates |= {"phase": Phase.GREEN, "next_kind": Kind.IMPLEMENT, "qa_sha": None}
+        updates |= {"spec_sha": red[-1], "locked_sha": red[-1]}
     return updates
 
 

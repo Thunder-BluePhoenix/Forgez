@@ -1,22 +1,28 @@
 # Forgez
 
 ForgeZ is an automated software factory. This repository holds its controller, which takes an
-approved task through failing tests, an implementation, CI, bounded repairs and human review.
+approved task through failing tests, an implementation, CI, bounded repairs, an independent QA check
+and human review.
 Agents run in Oh My Pi (OMP) and code lives in Gitea. You drive it from Discord or through its HTTP
 API.
 
 ## How a task moves
 
 ```
-DRAFT -> APPROVED -> QUEUED -> RUNNING -> PR_OPEN -> RED_PENDING     tests must fail here
-                       ^                                  |
-                       +---- test files are locked -------+
+DRAFT -> APPROVED -> QUEUED -> RUNNING (lead confirms the criteria)
+                       |
+                       +-> RUNNING -> PR_OPEN -> RED_PENDING     tests must fail here
+                       ^                             |
+                       +---- test files are locked --+
                        |
                        +-> RUNNING -> CI_PENDING -> REVIEW_PENDING -> MERGED (by a person)
                        ^                 |                |
+                       +- QA's turn -----+                |
                        +- FIX_REQUIRED --+                |
                        +- CHANGES_REQUESTED --------------+
 ```
+
+Only a commit that QA has checked and CI has passed can reach `REVIEW_PENDING`.
 
 A task that needs a person stops in `BLOCKED` or `ESCALATED`.
 
@@ -24,6 +30,7 @@ A task that needs a person stops in `BLOCKED` or `ESCALATED`.
   uses no repair. If the tests pass, the task stops, because they prove nothing.
 - **Locked tests.** After that commit the controller rejects any agent change to a test file. It
   also rejects changes to CI config, `AGENTS.md` and your own `protected_paths`.
+- **QA before people.** See [Who does what](#who-does-what).
 - **Review loop.** A "request changes" review from a listed reviewer starts another round.
 - **Repairs that change nothing.** If two repairs in a row leave exactly the same failure in the CI
   log, the task stops for a person before the repair limit.
@@ -33,6 +40,31 @@ A task that needs a person stops in `BLOCKED` or `ESCALATED`.
   controller reads the job itself and stops for a person instead of repairing.
 - **The agent cannot push.** It works in a throwaway checkout with no Git credentials. The
   controller checks the files, then commits and pushes from its own clone.
+
+## Who does what
+
+| Role | Work | May change |
+| --- | --- | --- |
+| Lead | Confirms the criteria before work starts. Rules on each defect QA reports. | Nothing; it only has read tools |
+| Test writer | Writes the failing tests. | Test files |
+| Developer | Implements, and repairs defects. | Anything but tests and protected paths |
+| QA | Checks each green commit against every criterion and adds tests for missing cases. | Its own test files |
+
+- **QA is independent.** Its model must differ from the developer's, and it is not shown the lead's
+  brief. It must give a result and evidence for every criterion, or its run does not count.
+- **CI has the last word.** QA's tests are pushed and run in CI. If QA says a commit is good but its
+  own test fails, the commit does not pass. After that the developer cannot change QA's tests.
+- **A defect goes to the lead first.** The lead sends it to the developer, returns a wrong report to
+  QA, or stops the task with a question for you. Answer with `retry` and a note; every later run sees
+  what you wrote.
+- **The discussion is bounded.** `discussion_rounds` caps how often QA may report a problem, and a fix
+  uses one of the `repair_attempts`. At either limit the task is `ESCALATED`. A person's "request
+  changes" or `retry` starts both counts again.
+- **Evidence for you.** QA's findings are in the pull request's description. The commit gets the
+  status `ForgeZ / QA`, and a new commit needs a new one.
+
+Agents do not talk to each other. They answer in a fixed form, the controller checks the answer, and
+only the controller starts the next run. Each handoff is in the audit trail and the Discord thread.
 
 ## Set up
 
@@ -47,7 +79,8 @@ pip install -e '.[dev]'
 2. Set the variables named in `.env.example`. Use long random values for the webhook secret and the
    operator token.
 3. In Gitea, give the bot write access to the pilot repository only. Protect `main`: no direct
-   pushes, required checks, and at least one approval.
+   pushes, at least one approval, and your CI checks plus `ForgeZ / QA` as required checks. Do not add
+   `ForgeZ / QA` to `required_checks` in `project.yaml`.
 4. Add a Gitea webhook to `https://<controller>/webhooks/gitea` with the same secret, content type
    `application/json`, and the events for pull requests, pull request sync, reviews and workflow
    runs.
@@ -59,8 +92,8 @@ To keep it running on a server, with restarts, alerts and backups, follow
 
 ### Models and sign-in
 
-`models` in `project.yaml` maps a name to an exact OMP `provider/model`, and `roles` picks one for
-writing tests and one for writing code. There are two ways to sign in, and you can define a profile for each:
+`models` in `project.yaml` maps a name to an exact OMP `provider/model`, and `roles` picks one for each
+role. There are two ways to sign in, and you can define a profile for each:
 
 - **API key:** list its variable in `credential_env` and set that variable where the controller runs.
 - **Subscription:** set `agent_dir` to a directory of its own and log in once, as the controller's
@@ -191,6 +224,7 @@ database, see [the operating guide](infra/host/README.md#back-up-and-restore).
 
 ## Known limits
 
+- QA's findings are a model's judgement. CI proves the tests, not that QA thought of every case.
 - The controller cannot tell *why* the first tests fail. Put environment setup in its own CI job and
   list it in `infra_checks`, and read the tests during review.
 - If the controller is killed during a run, only the model calls that had finished are counted.

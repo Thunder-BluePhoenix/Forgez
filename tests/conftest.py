@@ -56,8 +56,10 @@ def make_config(tmp_path: Path, **limits: Any) -> Config:
             "models": {
                 "gpt": {"model": "openai/test-writer"},
                 "coder": {"model": "anthropic/developer"},
+                "lead": {"model": "openai/lead"},
+                "qa": {"model": "openai/qa"},
             },
-            "roles": {"test_writer": "gpt", "developer": "coder"},
+            "roles": {"lead": "lead", "test_writer": "gpt", "developer": "coder", "qa": "qa"},
             "operators": {"rahul": "TOKEN"},
         }
     )
@@ -85,6 +87,7 @@ class FakeGitea:
         self.pulls: list[dict[str, Any]] = []
         self.checks: dict[str, dict[str, tuple[str, str]]] = {}
         self.reviews: list[dict[str, Any]] = []
+        self.verdicts: list[tuple[str, dict[str, Any]]] = []
         self.review_requests: list[list[str]] = []
         self.down = False
         self.log = "AssertionError: blank name accepted"
@@ -121,6 +124,7 @@ class FakeGitea:
             pull = {
                 "number": number,
                 "html_url": f"http://gitea.test/products/pilot/pulls/{number}",
+                "body": body["body"],
                 "state": "open",
                 "merged": False,
                 "merged_by": None,
@@ -138,7 +142,13 @@ class FakeGitea:
         if re.fullmatch(r"/pulls/\d+/requested_reviewers", path):
             self.review_requests.append(json.loads(request.content)["reviewers"])
             return httpx.Response(201, json=[])
+        if match := re.fullmatch(r"/statuses/(\w+)", path):
+            self.verdicts.append((match[1], json.loads(request.content)))
+            return httpx.Response(201, json={})
         if match := re.fullmatch(r"/pulls/(\d+)", path):
+            if request.method == "PATCH":
+                self.pulls[int(match[1]) - 1] |= json.loads(request.content)
+                return httpx.Response(201, json=self._pull(self.pulls[int(match[1]) - 1]))
             return httpx.Response(200, json=self._pull(self.pulls[int(match[1]) - 1]))
         if re.fullmatch(r"/pulls/\d+/reviews", path):
             return httpx.Response(200, json=self.reviews if first else [])
@@ -177,16 +187,52 @@ class FakeGitea:
         return {**pull, "head": {**pull["head"], "sha": sha, "label": branch}}
 
 
+Step = Callable[[Path], RunResult | None]
+
+
+def answer(data: Any, *edits: Step) -> Step:
+    """A run that makes the edits, then ends with this answer."""
+
+    def step(workdir: Path) -> RunResult:
+        for edit in edits:
+            edit(workdir)
+        text = data if isinstance(data, str) else json.dumps(data)
+        return RunResult(Status.SUCCESS, text[:4000], text=text)
+
+    return step
+
+
+def finding(result: str, evidence: str = "tried ' '") -> dict[str, Any]:
+    return {"findings": [{"criterion": 1, "result": result, "evidence": evidence}]}
+
+
+READY = answer({"decision": "ready", "message": "start with whitespace"})
+MET = answer(finding("met"))
+NOT_MET = answer(finding("not_met", "blank name accepted"))
+
+
 class ScriptedRunner:
-    """Each step edits the checkout as an agent would. The last step repeats."""
+    """Each step edits the checkout as an agent would. The last step repeats.
+
+    ``steps`` and ``specs`` are for the test writer and the developer. The lead and QA
+    have their own, and approve everything unless a test says otherwise.
+    """
 
     def __init__(self) -> None:
-        self.steps: list[Callable[[Path], RunResult | None]] = []
+        self.steps: list[Step] = []
         self.specs: list[RunSpec] = []
+        self.lead_steps: list[Step] = [READY]
+        self.lead_specs: list[RunSpec] = []
+        self.qa_steps: list[Step] = [MET]
+        self.qa_specs: list[RunSpec] = []
 
     def run(self, spec: RunSpec, still_wanted: Callable[[], bool]) -> RunResult:
-        self.specs.append(spec)
-        step = self.steps.pop(0) if len(self.steps) > 1 else self.steps[0]
+        steps, specs = {
+            "openai/lead": (self.lead_steps, self.lead_specs),
+            "openai/qa": (self.qa_steps, self.qa_specs),
+        }.get(spec.profile.model, (self.steps, self.specs))
+        specs.append(spec)
+        step = steps.pop(0) if len(steps) > 1 else steps[0]
         return step(spec.workdir) or RunResult(Status.SUCCESS, "done", cost_usd=0.1)
 
 
@@ -259,8 +305,13 @@ class Factory:
         return self.task
 
     def ci(self, conclusion: str, context: str = CHECK) -> dict[str, Any]:
-        self.gitea.report(self.task["head_sha"], conclusion, context)
-        return self.tick()
+        """Report a CI result and let QA, if it runs now, have its say on the same commit."""
+        head = self.task["head_sha"]
+        self.gitea.report(head, conclusion, context)
+        task = self.tick()
+        if task["state"] == "CI_PENDING" and task["qa_sha"] == task["head_sha"] == head:
+            task = self.tick()
+        return task
 
     def setup_ok(self) -> None:
         self.gitea.report(self.task["head_sha"], "success", SETUP)

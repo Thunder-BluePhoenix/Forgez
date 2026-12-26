@@ -17,9 +17,11 @@ def test_shipped_example_is_valid() -> None:
     [
         {"test_check": "not required"},
         {"required_checks": []},
-        {"roles": {"test_writer": "gpt", "developer": "unknown"}},
+        {"roles": {"lead": "lead", "test_writer": "gpt", "developer": "unknown", "qa": "qa"}},
         {"gitea": {"url": "http://g", "bot_user": "bot", "reviewers": ["bot"]}},
         {"surprise": 1},
+        {"roles": {"lead": "lead", "test_writer": "gpt", "developer": "coder", "qa": "coder"}},
+        {"required_checks": ["Bench / test (pull_request)", "ForgeZ / QA"]},
         {"discord": {"guild_id": 1, "channel_id": 2, "role_id": 3, "users": {4: "unknown"}}},
         {"discord": {"guild_id": 1, "channel_id": 2, "role_id": 3, "users": {}}},
     ],
@@ -28,6 +30,13 @@ def test_unsafe_config_is_refused(tmp_path: Path, change: dict) -> None:
     good = make_config(tmp_path).model_dump()
     with pytest.raises(ValidationError):
         Config.model_validate(good | change)
+
+
+def test_qa_cannot_be_the_developer_through_another_provider(tmp_path: Path) -> None:
+    config = make_config(tmp_path).model_dump()
+    config["models"]["qa"]["model"] = "openrouter/anthropic/developer"
+    with pytest.raises(ValidationError, match="different model"):
+        Config.model_validate(config)
 
 
 def test_fuzzy_model_and_implicit_no_sandbox_are_refused() -> None:

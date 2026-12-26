@@ -142,6 +142,8 @@ def test_a_task_from_form_to_merge(play: Any, factory: Factory) -> None:
             assert [p.split("`")[1] for p in posts] == [
                 "DRAFT → APPROVED → QUEUED",
                 "QUEUED → RUNNING",
+                "RUNNING → QUEUED",
+                "QUEUED → RUNNING",
                 "RUNNING → PR_OPEN → RED_PENDING",
                 "RED_PENDING → QUEUED",
                 "QUEUED → RUNNING",
@@ -149,8 +151,13 @@ def test_a_task_from_form_to_merge(play: Any, factory: Factory) -> None:
                 "CI_PENDING → FIX_REQUIRED → QUEUED",
                 "QUEUED → RUNNING",
                 "RUNNING → CI_PENDING",
+                "CI_PENDING → QUEUED",
+                "QUEUED → RUNNING",
+                "RUNNING → CI_PENDING",
                 "CI_PENDING → REVIEW_PENDING",
             ]
+            assert "**Lead → Test writer:** write failing tests for the criteria" in posts[2]
+            assert "**QA → You:** review the code and the evidence" in posts[-1]
             assert f"<@{RAHUL}>" in posts[-1] and factory.task["pr_url"] in posts[-1]
             assert not any("<@" in p for p in posts[:-1])
 

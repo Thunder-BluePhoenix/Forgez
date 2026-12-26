@@ -38,14 +38,20 @@ CREATE TABLE IF NOT EXISTS tasks (
   revision INTEGER NOT NULL DEFAULT 1,
   paused INTEGER NOT NULL DEFAULT 0,
   branch TEXT NOT NULL DEFAULT '',
-  base_sha TEXT, locked_sha TEXT, head_sha TEXT, external_sha TEXT,
+  -- spec_sha has the tests QA may not change; locked_sha also has the ones QA added.
+  base_sha TEXT, spec_sha TEXT, locked_sha TEXT, head_sha TEXT, external_sha TEXT,
+  qa_sha TEXT, qa_report TEXT,
   pr_number INTEGER, pr_url TEXT,
   repair_attempts INTEGER NOT NULL DEFAULT 0,
   review_rounds INTEGER NOT NULL DEFAULT 0,
+  discussion_rounds INTEGER NOT NULL DEFAULT 0,
   run_failures INTEGER NOT NULL DEFAULT 0,
   last_review_id INTEGER NOT NULL DEFAULT 0,
   budget_usd REAL NOT NULL,
   cost_usd REAL NOT NULL DEFAULT 0,
+  brief TEXT NOT NULL DEFAULT '',
+  -- What people wrote stays for the whole task; feedback is for the next run only.
+  guidance TEXT NOT NULL DEFAULT '',
   feedback TEXT NOT NULL DEFAULT '',
   rejection TEXT NOT NULL DEFAULT '',
   reason TEXT NOT NULL DEFAULT '',
@@ -64,7 +70,7 @@ CREATE TABLE IF NOT EXISTS attempts (
   kind TEXT NOT NULL, role TEXT NOT NULL, model TEXT NOT NULL,
   lease_token TEXT NOT NULL, lease_expires_at REAL NOT NULL,
   base_sha TEXT, head_sha TEXT,
-  outcome TEXT, summary TEXT NOT NULL DEFAULT '',
+  outcome TEXT, summary TEXT NOT NULL DEFAULT '', report TEXT,
   usage TEXT NOT NULL DEFAULT '{}', cost_usd REAL NOT NULL DEFAULT 0,
   started_at REAL NOT NULL, finished_at REAL,
   UNIQUE (task_id, number)
@@ -98,7 +104,7 @@ CREATE TABLE IF NOT EXISTS audit (
   task_id INTEGER NOT NULL REFERENCES tasks(id),
   at REAL NOT NULL, actor TEXT NOT NULL,
   from_state TEXT NOT NULL, to_state TEXT NOT NULL,
-  revision INTEGER NOT NULL, head_sha TEXT, reason TEXT NOT NULL
+  revision INTEGER NOT NULL, head_sha TEXT, reason TEXT NOT NULL, handoff TEXT
 );
 CREATE TABLE IF NOT EXISTS alerts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -107,9 +113,17 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 """
 
-# Columns that a database made by an earlier version does not have yet.
+# Columns that databases made by an earlier version do not have yet.
 ADDED_COLUMNS = (
     ("projects", "paused", "INTEGER NOT NULL DEFAULT 0"),
+    ("tasks", "spec_sha", "TEXT"),
+    ("tasks", "qa_sha", "TEXT"),
+    ("tasks", "qa_report", "TEXT"),
+    ("tasks", "discussion_rounds", "INTEGER NOT NULL DEFAULT 0"),
+    ("tasks", "brief", "TEXT NOT NULL DEFAULT ''"),
+    ("tasks", "guidance", "TEXT NOT NULL DEFAULT ''"),
+    ("attempts", "report", "TEXT"),
+    ("audit", "handoff", "TEXT"),
     ("projects", "halted", "TEXT NOT NULL DEFAULT ''"),
     ("tasks", "failure_mark", "TEXT NOT NULL DEFAULT ''"),
     ("tasks", "same_failures", "INTEGER NOT NULL DEFAULT 0"),
@@ -124,6 +138,9 @@ DRAFT_CREATED = "draft created"
 
 Task = dict[str, Any]
 Attempt = dict[str, Any]
+# Who asks whom for what: "sender", "recipient" and "request". The audit entry that
+# carries it has the rest: the work order, the commit, the reason and the next state.
+Handoff = dict[str, str]
 
 
 class Conflict(Exception):
@@ -156,10 +173,14 @@ class Store:
         try:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
-            for table, column, kind in ADDED_COLUMNS:
-                known = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
-                if column not in known:
-                    db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+            db.execute("BEGIN IMMEDIATE")
+            for table, name, kind in ADDED_COLUMNS:
+                present = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+                if name not in present:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+                    if name == "spec_sha":
+                        db.execute("UPDATE tasks SET spec_sha=locked_sha")
+            db.execute("COMMIT")
         finally:
             db.close()
 
@@ -208,19 +229,33 @@ class Store:
         path: tuple[State, ...],
         actor: str,
         reason: str,
+        handoff: Handoff | None = None,
         **updates: Any,
     ) -> Task:
         now = self.clock()
         state, revision = State(task["state"]), task["revision"]
         head_sha = updates.get("head_sha", task["head_sha"])
-        for target in path:
+        for index, target in enumerate(path):
             if target not in TRANSITIONS[state]:
                 raise Conflict(f"{task_key(task['id'])} cannot go from {state} to {target}")
+            if target == State.REVIEW_PENDING and (not head_sha or task["qa_sha"] != head_sha):
+                raise Conflict(f"{task_key(task['id'])}: QA has not checked the current commit")
+            passed = handoff if index == len(path) - 1 else None
             revision += 1
             db.execute(
                 "INSERT INTO audit (task_id, at, actor, from_state, to_state, revision, head_sha,"
-                " reason) VALUES (?,?,?,?,?,?,?,?)",
-                (task["id"], now, actor, state, target, revision, head_sha, reason),
+                " reason, handoff) VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    task["id"],
+                    now,
+                    actor,
+                    state,
+                    target,
+                    revision,
+                    head_sha,
+                    reason,
+                    json.dumps(passed) if passed else None,
+                ),
             )
             message = {
                 "task": task_key(task["id"]),
@@ -231,6 +266,7 @@ class Store:
                 "reason": reason,
                 "head_sha": head_sha,
                 "pr_url": updates.get("pr_url", task["pr_url"]),
+                "handoff": passed,
             }
             db.execute(
                 "INSERT INTO outbox (type, destination, payload, created_at) VALUES (?,?,?,?)",
@@ -318,13 +354,14 @@ class Store:
         with self._tx() as db:
             cursor = db.execute(
                 "INSERT INTO tasks (project_id, title, requirement, acceptance, created_by,"
-                " budget_usd, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                " next_kind, budget_usd, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
                 (
                     project_id,
                     title,
                     requirement,
                     json.dumps(acceptance),
                     actor,
+                    Kind.PLAN,
                     budget_usd,
                     now,
                     now,
@@ -484,11 +521,14 @@ class Store:
             db.execute("UPDATE attempts SET base_sha=? WHERE id=?", (parent, attempt["id"]))
             self._update(db, attempt["task_id"], base_sha=task_base)
 
-    def record_intent(self, attempt: Attempt, head_sha: str) -> None:
+    def record_intent(self, attempt: Attempt, head_sha: str, report: str | None = None) -> None:
         """Remember the commit before pushing it, so a crash after the push is recoverable."""
         with self._tx() as db:
             self._held(db, attempt)
-            db.execute("UPDATE attempts SET head_sha=? WHERE id=?", (head_sha, attempt["id"]))
+            db.execute(
+                "UPDATE attempts SET head_sha=?, report=? WHERE id=?",
+                (head_sha, report, attempt["id"]),
+            )
 
     def record_usage(
         self, attempt: Attempt, usage: dict[str, Any], cost_usd: float, summary: str

@@ -130,6 +130,10 @@ def test_reconcile_a_task_that_went_on_after_the_backup(saved: Factory, tmp_path
     runs = len(saved.runner.specs)
     saved.engine.recheck(saved.task, "rahul")
     saved.setup_ok()
+    assert saved.ci("success")["state"] == "QUEUED"  # for QA, once the project is resumed
+    saved.store.set_project_paused("pilot", False)
+    saved.tick()
+    assert saved.task["qa_sha"] == green
     assert saved.ci("success")["state"] == "REVIEW_PENDING"
     assert len(saved.runner.specs) == runs
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterable
 from itertools import groupby
@@ -22,10 +23,21 @@ NEXT = {
     State.RUNNING: "The agent works in its own checkout.",
     State.RED_PENDING: "CI runs the new tests. They should fail at this point.",
     State.CI_PENDING: "CI runs on this commit.",
-    State.REVIEW_PENDING: "Review the code and the CI run in Gitea, then merge or request changes.",
-    State.BLOCKED: "Fix the cause, then use `/forge_recheck` or `/forge_retry`.",
+    State.REVIEW_PENDING: "Read the code and QA's evidence in the pull request, then merge or"
+    " request changes.",
+    State.BLOCKED: "Fix the cause or answer the question, then use `/forge_recheck` or"
+    " `/forge_retry` with a note.",
     State.ESCALATED: "Decide whether to continue: `/forge_retry` or `/forge_cancel`.",
     State.CANCELLED: "Nothing more runs. An open pull request stays open.",
+}
+
+ROLE_NAMES = {
+    "lead": "Lead",
+    "test_writer": "Test writer",
+    "developer": "Developer",
+    "qa": "QA",
+    "ci": "CI",
+    "person": "You",
 }
 
 
@@ -95,6 +107,10 @@ def update(entries: list[Entry], task: Task) -> str:
     state = State(last["to_state"])
     path = " → ".join([entries[0]["from_state"], *(e["to_state"] for e in entries)])
     lines = [f"{who} `{path}`", safe(last["reason"])]
+    if last["handoff"]:
+        passed = json.loads(last["handoff"])
+        roles = " → ".join(ROLE_NAMES[passed[end]] for end in ("sender", "recipient"))
+        lines.append(f"**{roles}:** {passed['request']}")
     evidence = [f"commit `{last['head_sha'][:10]}`"] if last["head_sha"] else []
     evidence += [task["pr_url"]] if task["pr_url"] else []
     if evidence:
@@ -124,7 +140,8 @@ def status(task: Task, project_paused: bool) -> str:
             f" {safe(attempt['model'])}, {attempt['outcome'] or 'running'}"
         )
     lines.append(
-        f"Repairs used: {task['repair_attempts']}. Review rounds: {task['review_rounds']}."
+        f"Repairs used: {task['repair_attempts']}. QA rounds: {task['discussion_rounds']}."
+        f" Review rounds: {task['review_rounds']}."
         f" Cost: ${task['cost_usd']:.2f} of ${task['budget_usd']:.2f}."
     )
     if task["head_sha"]:
