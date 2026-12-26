@@ -1,0 +1,35 @@
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from controller.config import Config, ModelProfile, Sandbox, load_config
+from tests.conftest import make_config
+
+
+def test_shipped_example_is_valid() -> None:
+    config = load_config(Path(__file__).parent.parent / "project.yaml")
+    assert config.roles.test_writer != config.roles.developer
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"test_check": "not required"},
+        {"required_checks": []},
+        {"roles": {"test_writer": "gpt", "developer": "unknown"}},
+        {"gitea": {"url": "http://g", "bot_user": "bot", "reviewers": ["bot"]}},
+        {"surprise": 1},
+    ],
+)
+def test_unsafe_config_is_refused(tmp_path: Path, change: dict) -> None:
+    good = make_config(tmp_path).model_dump()
+    with pytest.raises(ValidationError):
+        Config.model_validate(good | change)
+
+
+def test_fuzzy_model_and_implicit_no_sandbox_are_refused() -> None:
+    with pytest.raises(ValidationError):
+        ModelProfile(model="opus")
+    with pytest.raises(ValidationError):
+        Sandbox(mode="none")

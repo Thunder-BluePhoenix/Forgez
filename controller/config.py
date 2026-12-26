@@ -1,0 +1,162 @@
+"""Typed project configuration.
+
+Secrets never live here. The config names environment variables, and the
+process environment holds the values.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+# Paths no agent may change, whatever the project config says. They steer CI or
+# the agent itself, so an edit here could switch off the checks on that agent.
+ALWAYS_PROTECTED = (
+    ".gitea/**",
+    ".github/**",
+    ".omp/**",
+    ".claude/**",
+    "**/AGENTS.md",
+    "**/CLAUDE.md",
+    "**/.gitattributes",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/tox.ini",
+)
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Limits(Strict):
+    repair_attempts: int = Field(3, ge=0)
+    review_rounds: int = Field(4, ge=0)
+    run_failures: int = Field(3, ge=1)
+    concurrent_writers: int = Field(1, ge=1)
+    max_minutes_per_attempt: int = Field(30, ge=1)
+    max_cost_per_task_usd: float = Field(gt=0)
+    max_changed_files: int = Field(50, ge=1)
+    ci_timeout_minutes: int = Field(60, ge=1)
+    lease_seconds: int = Field(60, ge=5)
+    reconcile_seconds: int = Field(30, ge=1)
+
+
+class ModelProfile(Strict):
+    model: str
+    credential_env: list[str] = []
+    # OMP's own state directory. Set it to use a login made with `omp login`
+    # instead of an API key, or to supply a models.yml.
+    agent_dir: Path | None = None
+    thinking: str | None = None
+
+    @field_validator("agent_dir")
+    @classmethod
+    def _expand(cls, value: Path | None) -> Path | None:
+        if value is None:
+            return None
+        value = value.expanduser()
+        if not value.is_absolute():
+            raise ValueError("agent_dir must be an absolute path or start with ~")
+        return value
+
+    @field_validator("model")
+    @classmethod
+    def _exact(cls, value: str) -> str:
+        provider, _, model = value.partition("/")
+        if not provider or not model:
+            raise ValueError(
+                "use the exact provider/model id; fuzzy names can change model silently"
+            )
+        return value
+
+
+class Roles(Strict):
+    test_writer: str
+    developer: str
+
+
+class Sandbox(Strict):
+    mode: Literal["bubblewrap", "none"] = "bubblewrap"
+    read_only: list[Path] = []
+    # Must be set to run agents with no isolation from the controller's files.
+    i_accept_no_isolation: bool = False
+
+    @model_validator(mode="after")
+    def _explicit(self) -> Sandbox:
+        if self.mode == "none" and not self.i_accept_no_isolation:
+            raise ValueError("sandbox.mode 'none' also needs i_accept_no_isolation: true")
+        return self
+
+
+class Omp(Strict):
+    command: list[str] = ["omp"]
+    tools: list[str] = ["read", "write", "edit", "bash", "grep", "glob"]
+    sandbox: Sandbox = Sandbox()
+
+
+class Gitea(Strict):
+    url: str
+    bot_user: str
+    token_env: str = "GITEA_BOT_TOKEN"
+    webhook_secret_env: str = "GITEA_WEBHOOK_SECRET"
+    # Gitea logins whose "request changes" reviews start another round.
+    reviewers: list[str] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _bot_is_not_reviewer(self) -> Gitea:
+        if self.bot_user in self.reviewers:
+            raise ValueError("the bot account cannot be a reviewer")
+        return self
+
+
+class Config(Strict):
+    project: str
+    repo: str = Field(pattern=r"^[\w.-]+/[\w.-]+$")
+    base_branch: str = "main"
+    data_dir: Path = Path("var")
+    gitea: Gitea
+    # Commit-status contexts, exactly as Gitea shows them on a commit.
+    required_checks: list[str] = Field(min_length=1)
+    # The required check that runs the test suite. It must fail on the red commit.
+    test_check: str
+    # Environment setup checks. A failure here is never treated as a code defect.
+    infra_checks: list[str] = []
+    test_paths: list[str] = Field(min_length=1)
+    protected_paths: list[str] = []
+    limits: Limits
+    models: dict[str, ModelProfile]
+    roles: Roles
+    omp: Omp = Omp()
+    # API caller name -> environment variable holding that caller's token.
+    operators: dict[str, str] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _references(self) -> Config:
+        if self.test_check not in self.required_checks:
+            raise ValueError("test_check must be one of required_checks")
+        for role in (self.roles.test_writer, self.roles.developer):
+            if role not in self.models:
+                raise ValueError(f"role uses unknown model profile {role!r}")
+        return self
+
+    @property
+    def all_protected(self) -> tuple[str, ...]:
+        return ALWAYS_PROTECTED + tuple(self.protected_paths)
+
+
+def load_config(path: Path) -> Config:
+    config = Config.model_validate(yaml.safe_load(path.read_text()))
+    root = path.resolve().parent
+    return config.model_copy(update={"data_dir": root / config.data_dir})
+
+
+def secret(name: str) -> str:
+    value = os.environ.get(name, "")
+    if not value:
+        raise RuntimeError(f"environment variable {name} is not set")
+    return value
