@@ -22,6 +22,7 @@ from adapters.gitea import GiteaClient
 from adapters.omp import RunResult, RunSpec, Status
 from controller.config import Config
 from controller.engine import Engine
+from controller.host import Host
 from controller.store import Store
 from controller.workspace import Workspace
 
@@ -86,6 +87,7 @@ class FakeGitea:
         self.reviews: list[dict[str, Any]] = []
         self.review_requests: list[list[str]] = []
         self.down = False
+        self.log = "AssertionError: blank name accepted"
         self.lagging_head: str | None = None
 
     def head(self, branch: str) -> str:
@@ -127,8 +129,12 @@ class FakeGitea:
             }
             self.pulls.append(pull)
             return httpx.Response(201, json=self._pull(pull))
+        if path == "/branches/main":
+            return httpx.Response(200, json={"name": "main"})
         if path == "/pulls":
-            return httpx.Response(200, json=[self._pull(p) for p in self.pulls] if first else [])
+            return httpx.Response(
+                200, json=self._pulls(request.url.params["state"]) if first else []
+            )
         if re.fullmatch(r"/pulls/\d+/requested_reviewers", path):
             self.review_requests.append(json.loads(request.content)["reviewers"])
             return httpx.Response(201, json=[])
@@ -152,16 +158,23 @@ class FakeGitea:
             conclusion = "cancelled" if match[1] == "2" else "failure"
             return httpx.Response(200, json={"conclusion": conclusion})
         if re.fullmatch(r"/actions/jobs/\d+/logs", path):
-            return httpx.Response(200, text="AssertionError: blank name accepted")
+            return httpx.Response(200, text=self.log)
         raise AssertionError(f"unexpected request {request.method} {path}")
+
+    def _pulls(self, state: str) -> list[dict[str, Any]]:
+        return [self._pull(p) for p in reversed(self.pulls) if state in ("all", p["state"])]
 
     @staticmethod
     def _job(conclusion: str) -> int:
         return 2 if conclusion == "cancelled" else 1
 
     def _pull(self, pull: dict[str, Any]) -> dict[str, Any]:
-        sha = self.lagging_head or self.head(pull["head"]["ref"])
-        return {**pull, "head": {**pull["head"], "sha": sha}}
+        branch = pull["head"]["ref"]
+        if pull["merged"]:
+            sha = pull["head"]["sha"] or self.head(branch)
+        else:
+            sha = self.lagging_head or self.head(branch)
+        return {**pull, "head": {**pull["head"], "sha": sha, "label": branch}}
 
 
 class ScriptedRunner:
@@ -212,6 +225,7 @@ class Factory:
         self.remote = remote
         self.config = make_config(tmp_path, **limits)
         self.clock = Clock()
+        self.host = Host(free_disk_gb=100, free_memory_mb=8000, load_per_cpu=0.1)
         self.gitea = FakeGitea(remote)
         self.runner = ScriptedRunner()
         self.notes = Notes()
@@ -229,6 +243,7 @@ class Factory:
         self.engine = Engine(
             self.config, self.store, client, self.workspace, self.runner, self.notes, Inline()
         )
+        self.engine.measure = lambda: self.host
 
     def submit(self, *steps: Callable[[Path], RunResult | None]) -> int:
         self.runner.steps = list(steps)

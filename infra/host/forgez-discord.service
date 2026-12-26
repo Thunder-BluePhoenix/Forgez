@@ -1,0 +1,38 @@
+[Unit]
+Description=ForgeZ Discord bridge
+Documentation=https://github.com/Thunder-BluePhoenix/Forgez/blob/main/infra/host/README.md
+Wants=network-online.target
+# Only an order: the bridge also runs without the controller, to report that it is down.
+After=network-online.target forgez-controller.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+User=forgez
+WorkingDirectory=/opt/forgez
+ExecStart=/opt/forgez/.venv/bin/python -m discord_bridge --config /etc/forgez/project.yaml
+EnvironmentFile=/etc/forgez/discord.env
+StateDirectory=forgez
+StateDirectoryMode=0700
+UMask=0077
+
+Restart=always
+RestartSec=5
+RestartSteps=6
+RestartMaxDelaySec=5min
+RestartPreventExitStatus=78
+WatchdogSec=5min
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

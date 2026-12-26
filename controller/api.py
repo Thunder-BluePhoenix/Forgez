@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import json
 import logging
+import time
 from typing import Annotated, Any
 
 import httpx
@@ -20,6 +21,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from adapters.gitea import normalize, signature_ok
 from controller.config import Config
 from controller.engine import Engine
+from controller.report import report
+from controller.service import STALL_SECONDS
 from controller.store import Conflict, NotFound, Store, Task, task_key
 
 log = logging.getLogger("forgez.api")
@@ -77,6 +80,9 @@ def create_app(
 
     @app.get("/healthz")
     def health() -> dict[str, str]:
+        """No sign-in, for an uptime check. The engine must be moving, not only this server."""
+        if time.monotonic() - engine.beat > STALL_SECONDS:
+            raise HTTPException(503, "the engine has stopped")
         return {"status": "ok"}
 
     @app.post("/webhooks/gitea", status_code=202)
@@ -184,9 +190,37 @@ def create_app(
         log.info("%s resumed the project", who)
         return store.set_project_paused(config.project, False)
 
+    @app.post("/project/halt")
+    def halt_project(who: Operator) -> dict[str, Any]:
+        engine.halt(who)
+        return store.project(config.project)
+
+    @app.get("/metrics")
+    def metrics(_: Operator) -> dict[str, Any]:
+        return engine.monitor.measures()
+
+    @app.get("/report")
+    def task_report(_: Operator) -> dict[str, Any]:
+        return report(store)
+
+    @app.get("/alerts")
+    def alerts(_: Operator, after: int | None = None) -> dict[str, Any]:
+        """Alerts raised and cleared after an ID, in order, and those that are open now."""
+        return {
+            "last_id": store.last_alert_id(),
+            "open": store.open_alerts(),
+            "entries": [] if after is None else store.alerts_after(after, AUDIT_PAGE),
+        }
+
     @app.get("/audit")
-    def audit(_: Operator, after: int | None = None) -> dict[str, Any]:
+    def audit(
+        _: Operator,
+        after: int | None = None,
+        x_forgez_client: Annotated[str, Header()] = "",
+    ) -> dict[str, Any]:
         """Entries after an ID, in order. Without ``after``, only where the trail ends now."""
+        if x_forgez_client == "discord" and after is not None:
+            engine.monitor.bridge_read(after)
         return {
             "last_id": store.last_audit_id(),
             "entries": [] if after is None else store.audit_after(after, AUDIT_PAGE),

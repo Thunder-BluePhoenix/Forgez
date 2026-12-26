@@ -52,6 +52,7 @@ def test_failures_are_repaired_up_to_the_cap_then_escalated(factory: Factory) ->
     count = iter(range(100))
     to_green(factory, lambda d: write("app.py", f"x = {next(count)}\n")(d))
     for used in (1, 2, 3):
+        factory.gitea.log = f"AssertionError: blank name accepted in place {used}"
         task = factory.ci("failure")
         assert (task["state"], task["repair_attempts"]) == ("CI_PENDING", used)
         factory.setup_ok()

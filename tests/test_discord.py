@@ -103,6 +103,7 @@ def test_a_task_from_form_to_merge(play: Any, factory: Factory) -> None:
             assert {c["name"] for c in chat.commands} == {
                 "forge_approve",
                 "forge_cancel",
+                "forge_halt",
                 "forge_pause",
                 "forge_recheck",
                 "forge_resume",
@@ -353,6 +354,78 @@ def test_controller_down_is_reported(play: Any, factory: Factory) -> None:
             )
             reply = await world.discord.command("forge_status")
             assert "did not answer" in reply["content"]
+
+    play(scenario)
+
+
+def test_alerts_reach_the_channel(play: Any, factory: Factory) -> None:
+    async def scenario(world: World) -> None:
+        chat, store = world.discord, factory.store
+        store.add_alert("old", "raised", "over before the bridge started")
+        store.add_alert("old", "cleared", "over before the bridge started")
+        store.add_alert("disk", "raised", "only 1 GB is free")
+        async with world.bot() as bridge:
+            await bridge.poll()
+            assert chat.posts(CHANNEL) == [f"<@{RAHUL}> **Alert:** only 1 GB is free"]
+            store.add_alert("queue", "raised", "tasks wait")
+            store.add_alert("queue", "cleared", "tasks wait")
+            store.add_alert("disk", "cleared", "only 1 GB is free")
+            await bridge.poll()
+            # Nobody is called for something that is already over.
+            assert chat.posts(CHANNEL)[1:] == [
+                "**Alert:** tasks wait",
+                "**Cleared:** tasks wait",
+                "**Cleared:** only 1 GB is free",
+            ]
+        async with world.bot() as bridge:
+            await bridge.poll()
+            assert len(chat.posts(CHANNEL)) == 4
+
+    play(scenario)
+
+
+def test_a_silent_controller_is_reported_once(
+    play: Any, factory: Factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario(world: World) -> None:
+        chat = world.discord
+        async with world.bot() as bridge:
+            working = bridge.controller._http
+
+            def down(_: httpx.Request) -> httpx.Response:
+                raise httpx.ConnectError("down")
+
+            bridge.controller._http = httpx.AsyncClient(
+                base_url="http://c", transport=httpx.MockTransport(down)
+            )
+            with pytest.raises(httpx.ConnectError):
+                await bridge.poll()
+            assert not chat.posts(CHANNEL)
+            monkeypatch.setattr(bot, "SILENT_SECONDS", 0)
+            for _ in range(3):
+                with pytest.raises(httpx.ConnectError):
+                    await bridge.poll()
+            bridge.controller._http = working
+            await bridge.poll()
+            await bridge.poll()
+            assert chat.posts(CHANNEL) == [
+                f"<@{RAHUL}> {text.SILENT}",
+                "**Cleared:** the controller answers again.",
+            ]
+
+    play(scenario)
+
+
+def test_emergency_stop_from_discord(play: Any, factory: Factory) -> None:
+    async def scenario(world: World) -> None:
+        async with world.bot():
+            reply = await world.discord.command("forge_halt")
+            assert "emergency stop" in reply["content"] and not reply["flags"] & EPHEMERAL
+            assert factory.store.project("pilot")["halted"] == "emergency stop by rahul"
+            shown = (await world.discord.command("forge_status"))["content"]
+            assert "No agent runs: emergency stop by rahul" in shown
+            await world.discord.command("forge_resume", whole_project=True)
+            assert factory.store.project("pilot")["halted"] == ""
 
     play(scenario)
 

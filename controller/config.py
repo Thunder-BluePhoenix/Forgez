@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -44,6 +44,10 @@ class Limits(Strict):
     ci_timeout_minutes: int = Field(60, ge=1)
     lease_seconds: int = Field(60, ge=5)
     reconcile_seconds: int = Field(30, ge=1)
+    # Stop early when this many repairs in a row left exactly the same failure.
+    repeated_failures: int = Field(2, ge=1)
+    # Agent output under data_dir/runs is deleted after this many days.
+    keep_run_days: int = Field(30, ge=1)
 
 
 class ModelProfile(Strict):
@@ -99,6 +103,24 @@ class Omp(Strict):
     sandbox: Sandbox = Sandbox()
 
 
+class Alerts(Strict):
+    """When to call a person. The three resource limits also hold back new agent runs."""
+
+    queue_minutes: int = Field(default=10, ge=1)
+    # Longer than a normal CI run, shorter than limits.ci_timeout_minutes.
+    ci_minutes: int = Field(default=30, ge=1)
+    failing_minutes: int = Field(default=5, ge=1)
+    min_free_disk_gb: float = Field(default=5, ge=0)
+    min_free_memory_mb: int = Field(default=1024, ge=0)
+    max_load_per_cpu: float = Field(default=4, gt=0)
+
+
+class Backups(Strict):
+    dir: Path
+    keep: int = Field(default=14, ge=1)
+    max_age_hours: int = Field(default=36, ge=1)
+
+
 class Gitea(Strict):
     url: str
     bot_user: str
@@ -149,6 +171,8 @@ class Config(Strict):
     # API caller name -> environment variable holding that caller's token.
     operators: dict[str, str] = Field(min_length=1)
     discord: Discord | None = None
+    alerts: Alerts = Alerts()
+    backups: Backups | None = None
 
     @model_validator(mode="after")
     def _references(self) -> Config:
@@ -170,11 +194,19 @@ class Config(Strict):
 def load_config(path: Path) -> Config:
     config = Config.model_validate(yaml.safe_load(path.read_text()))
     root = path.resolve().parent
-    return config.model_copy(update={"data_dir": root / config.data_dir})
+    changed: dict[str, Any] = {"data_dir": root / config.data_dir}
+    if config.backups:
+        folder = root / config.backups.dir
+        changed["backups"] = config.backups.model_copy(update={"dir": folder})
+    return config.model_copy(update=changed)
+
+
+class MissingSecret(RuntimeError):
+    pass
 
 
 def secret(name: str) -> str:
     value = os.environ.get(name, "")
     if not value:
-        raise RuntimeError(f"environment variable {name} is not set")
+        raise MissingSecret(f"environment variable {name} is not set")
     return value

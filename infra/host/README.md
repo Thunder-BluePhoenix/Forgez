@@ -1,0 +1,157 @@
+# Operate ForgeZ on a server
+
+These systemd units keep the controller and the Discord bridge running, and back up their databases
+every day. They need Linux with systemd 254 or newer and Python 3.13 or newer. Ubuntu 26.04 has both.
+
+| File | Purpose |
+| --- | --- |
+| `forgez-controller.service` | The controller and its agents |
+| `forgez-discord.service` | The Discord bridge |
+| `forgez-backup.service`, `.timer` | A daily backup of both databases |
+
+## Set up
+
+ForgeZ also needs Git and `bubblewrap`. Run these as root, from a clone of this repository.
+
+1. Create the user and its directories, and install the code:
+
+   ```sh
+   useradd --system --home-dir /var/lib/forgez --shell /usr/sbin/nologin forgez
+   install -d -o forgez -g forgez -m 700 /var/lib/forgez /var/backups/forgez
+   install -d /etc/forgez
+   git clone . /opt/forgez
+   python3 -m venv /opt/forgez/.venv
+   /opt/forgez/.venv/bin/pip install '/opt/forgez[discord]'
+   ```
+
+2. Copy `project.yaml` to `/etc/forgez/`. In it, set `data_dir: /var/lib/forgez/data` and uncomment
+   `backups`. Install OMP outside `/home`, which the service cannot see. If it is not under `/usr`,
+   list it in `sandbox.read_only`.
+3. Write the secrets, one `NAME=value` per line, to files that only root can read. systemd passes
+   them to the service.
+   - `/etc/forgez/controller.env`: everything in `.env.example` except the Discord token.
+   - `/etc/forgez/discord.env`: `DISCORD_BOT_TOKEN` and the operator tokens.
+
+   ```sh
+   chmod 600 /etc/forgez/*.env
+   ```
+
+4. If a model uses a subscription, log in as the service's user. `~` is `/var/lib/forgez`:
+
+   ```sh
+   sudo -u forgez -H env OMP_AUTH_ENCRYPT=false \
+     PI_CODING_AGENT_DIR=/var/lib/forgez/.forgez/openai omp login openai-codex-device
+   ```
+
+5. Install and start the units. Leave out `forgez-discord` if you do not use Discord.
+
+   ```sh
+   cp infra/host/*.service infra/host/*.timer /etc/systemd/system/
+   systemctl daemon-reload
+   systemctl enable --now forgez-controller forgez-discord forgez-backup.timer
+   systemctl start forgez-backup          # the first backup, now
+   ```
+
+6. Check that agents can run in their sandbox inside the service:
+
+   ```sh
+   systemd-run --pipe --wait --uid=forgez --working-directory=/opt/forgez \
+     -p EnvironmentFile=/etc/forgez/controller.env \
+     /opt/forgez/.venv/bin/python -m controller --config /etc/forgez/project.yaml --check-models
+   ```
+
+   This makes one small paid call per model. If `bwrap` reports `setting up uid map: Permission
+   denied`, the system does not allow it to create user namespaces, which Ubuntu restricts with
+   AppArmor. Allow it for `bwrap` with an AppArmor profile, not for every program.
+
+## How it behaves
+
+- **Crash or kill:** systemd ends what is left of the agents and starts the controller again after 5
+  seconds. If it keeps failing, the delay grows to 5 minutes. The interrupted task runs again.
+- **Hang:** the engine reports in as it works. After 10 minutes of silence systemd restarts it.
+- **Stop or restart:** running agents end and their tasks go back in the queue. No run is counted as
+  a failure.
+- **Wrong config or missing secret:** the service stops with status 78 and the reason in its log. Fix
+  it, then `systemctl restart` it.
+
+Logs: `journalctl -u forgez-controller -f`. For an uptime check from another machine, watch
+`GET /healthz`. ForgeZ cannot report that its whole machine is off.
+
+## Alerts
+
+Each alert is sent once when it starts and once when it has been over for 5 minutes. It goes to
+Discord and to the log. The limits are under `alerts` in `project.yaml`.
+
+| Alert | What ForgeZ does itself | What to check |
+| --- | --- | --- |
+| Tasks wait for an agent | Nothing | The reason in the message; long runs under `leases` in `/metrics` |
+| Agent run stopped, not recovered | Asks Gitea whether its commit arrived, then queues the task | Whether Gitea answers |
+| CI has not finished | Reads the status every 30 seconds, and stops the task after `ci_timeout_minutes` | The runner in Gitea |
+| Disk, memory or load | Starts no new agent | Old containers and files on this machine |
+| Something keeps failing | Keeps trying. Starts no agent while Gitea is away | The error in the message |
+| Bridge stopped reading | Keeps all updates for later | `systemctl status forgez-discord` |
+| Old or missing backup | Nothing | `systemctl status forgez-backup` |
+
+A task that uses up its repairs or its budget stops and asks for a person in its own thread.
+The machine limits cover only this machine. Watch a separate CI runner there.
+
+## Security incident
+
+1. `/forge_halt` in Discord, or `POST /project/halt`. Every agent ends and none starts. Old agent
+   output is no longer deleted.
+2. Revoke what an agent or a thief could use: the bot's token in Gitea, the model keys or login, and
+   the Discord token. Stopping ForgeZ does not make a stolen key useless.
+3. Keep the evidence. Run `systemctl start forgez-backup`, then copy the archive, `/var/lib/forgez/data/runs`
+   and the output of `journalctl -u forgez-controller` to another machine.
+4. When it is safe, put new secrets in place, restart the services, and run `/forge_resume` with
+   `whole_project`. Tasks that were running need `/forge_retry`.
+
+## Back up and restore
+
+The daily archive holds both databases and `project.yaml`, with checksums. It does not hold secrets,
+OMP logins or agent output. It does hold task text and CI output, so treat it as private. Copy
+`/var/backups/forgez` to another machine, and back up Gitea as well, with
+[Gitea's own procedure](https://docs.gitea.com/administration/backup-and-restore/).
+
+Make a backup before each update of ForgeZ. An update may add columns to the database.
+
+To restore, use only an archive that you know. The checksums find damage, not tampering.
+
+```sh
+systemctl stop forgez-controller forgez-discord
+recovery() {
+  systemd-run --pipe --wait --uid=forgez --working-directory=/opt/forgez \
+    -p EnvironmentFile=/etc/forgez/controller.env \
+    /opt/forgez/.venv/bin/python -m controller.recovery "$@" --config /etc/forgez/project.yaml
+}
+recovery restore /var/backups/forgez/forgez-20261226T000000Z.tar.gz
+recovery reconcile
+systemctl start forgez-controller forgez-discord
+```
+
+- `restore` moves the present databases to `replaced-<time>` in the data directory, and holds all
+  agent runs.
+- `reconcile` compares each open task with its branch and pull request in Gitea. Merged tasks become
+  `MERGED`. A task that does not match stops, with what to do next as its reason. It changes nothing
+  in Gitea and is safe to repeat.
+- Tasks created after the backup are lost, but their numbers are not used again. What tasks spent
+  after the backup is lost too, so their budgets look less used than they are.
+
+Then look at the stopped tasks, and allow runs again with `/forge_resume` and `whole_project`, or
+`POST /project/resume`.
+
+## Recovery drill
+
+Do this on a test repository after the first setup and after each larger change.
+
+1. **Kill a run.** While a task is `RUNNING`:
+   `systemctl kill -s KILL --kill-whom=main forgez-controller`. The task must still show in
+   `/forge_status`, its attempt must be `lost`, and it must run again.
+2. **Repeat an event.** In the webhook's settings in Gitea, redeliver a `workflow_run` delivery for a
+   failed run, twice. The task must still have one repair.
+3. **Send old news.** In Gitea, rerun the CI job of an older commit so that it passes. The task must not
+   move to `REVIEW_PENDING`.
+4. **Fail repeatedly.** Approve a task whose criteria contradict each other. It must end in
+   `ESCALATED`, and no agent may start after that.
+5. **Restore.** Restore a ForgeZ backup and a Gitea backup on a separate machine without access to the
+   real Gitea, and run `reconcile` there. Every open task must be listed as matching or stopped.

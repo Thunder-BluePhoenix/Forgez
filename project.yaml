@@ -23,6 +23,8 @@ limits:
   review_rounds: 4
   concurrent_writers: 1
   max_minutes_per_attempt: 30
+  repeated_failures: 2             # stop sooner if this many repairs leave the same failure
+  keep_run_days: 30                # then agent output is deleted
 
 # One model writes the tests and another writes the code. To switch between a
 # subscription and an API key, change the profile name under roles.
@@ -48,6 +50,21 @@ omp:
 
 operators:
   rahul: FORGEZ_TOKEN_RAHUL
+
+# When to call a person. A machine past one of the last three limits starts no new agent.
+alerts:
+  queue_minutes: 10                # a ready task that no agent picked up
+  ci_minutes: 30                   # longer than your slowest normal CI run
+  failing_minutes: 5               # Gitea, the bridge or a check that keeps failing
+  min_free_disk_gb: 5
+  min_free_memory_mb: 1024
+  max_load_per_cpu: 4
+
+# Uncomment on the machine that runs ForgeZ. See infra/host/README.md.
+# backups:
+#   dir: /var/backups/forgez
+#   keep: 14
+#   max_age_hours: 36
 
 # Uncomment to use the Discord bridge. README.md says where to find the IDs.
 # discord:

@@ -81,6 +81,13 @@ class _Transcript:
     wrong_model: str = ""
     error: str = ""
 
+    def usage(self) -> dict[str, Any]:
+        return {
+            "requests": self.requests,
+            "input_tokens": self.tokens_in,
+            "output_tokens": self.tokens_out,
+        }
+
     def read(self, line: str, model: str) -> None:
         try:
             event = json.loads(line)
@@ -293,12 +300,7 @@ class OmpRunner:
     @staticmethod
     def _result(code: int, seen: _Transcript, stopped: str, spec: RunSpec) -> RunResult:
         def result(status: Status, summary: str) -> RunResult:
-            usage = {
-                "requests": seen.requests,
-                "input_tokens": seen.tokens_in,
-                "output_tokens": seen.tokens_out,
-            }
-            return RunResult(status, summary[:4000], seen.cost, usage)
+            return RunResult(status, summary[:4000], seen.cost, seen.usage())
 
         if stopped == "cancelled":
             return result(Status.CANCELLED, stopped)
@@ -321,6 +323,18 @@ class OmpRunner:
         return result(Status.SUCCESS, seen.text)
 
 
+def spent(run_dir: Path, model: str) -> RunResult | None:
+    """What a run had used by the time its controller died, from the output it saved."""
+    seen = _Transcript()
+    try:
+        with (run_dir / "events.jsonl").open(errors="replace") as lines:
+            for line in lines:
+                seen.read(line, model)
+    except FileNotFoundError:
+        return None
+    return RunResult(Status.FAILED, "the controller stopped", seen.cost, seen.usage())
+
+
 def _copy(
     source: IO[str],
     target: Path,
@@ -330,7 +344,8 @@ def _copy(
 ) -> None:
     """Save a stream with credentials removed. Keep draining it after the limit."""
     written = 0
-    with target.open("w") as out:
+    # Line by line, so that what a killed controller had read can still be counted.
+    with target.open("w", buffering=1) as out:
         for line in source:
             for value in hidden:
                 line = line.replace(value, "[redacted]")

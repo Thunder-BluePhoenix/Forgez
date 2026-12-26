@@ -1,0 +1,17 @@
+[Unit]
+Description=ForgeZ database backup
+
+[Service]
+Type=oneshot
+User=forgez
+WorkingDirectory=/opt/forgez
+ExecStart=/opt/forgez/.venv/bin/python -m controller.recovery backup --config /etc/forgez/project.yaml
+UMask=0077
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/forgez /var/backups/forgez
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
