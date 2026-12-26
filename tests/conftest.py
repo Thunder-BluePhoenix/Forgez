@@ -49,7 +49,7 @@ def make_config(tmp_path: Path, **limits: Any) -> Config:
             "data_dir": tmp_path / "var",
             "gitea": {"url": "http://gitea.test", "bot_user": "bot", "reviewers": ["rahul"]},
             "required_checks": [CHECK],
-            "test_check": CHECK,
+            "test_checks": [CHECK],
             "infra_checks": [SETUP],
             "test_paths": ["tests/**"],
             "limits": {"max_cost_per_task_usd": 1.0, **limits},

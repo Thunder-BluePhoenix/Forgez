@@ -603,7 +603,7 @@ class Engine:
 
     def _read_ci(self, task: Task) -> None:
         red = task["state"] == State.RED_PENDING
-        required = [self.config.test_check] if red else self.config.required_checks
+        required = self.config.test_checks if red else self.config.required_checks
         result = self.gitea.checks(task["head_sha"], required, self.config.infra_checks)
         if result.verdict is Verdict.PENDING:
             if self.store.clock() - task["ci_since"] > self.limits.ci_timeout_minutes * 60:

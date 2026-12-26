@@ -166,8 +166,8 @@ class Config(Strict):
     gitea: Gitea
     # Commit-status contexts, exactly as Gitea shows them on a commit.
     required_checks: list[str] = Field(min_length=1)
-    # The required check that runs the test suite. It must fail on the red commit.
-    test_check: str
+    # The required checks that run tests. At least one must fail on the red commit.
+    test_checks: list[str] = Field(min_length=1)
     # Environment setup checks. A failure here is never treated as a code defect.
     infra_checks: list[str] = []
     test_paths: list[str] = Field(min_length=1)
@@ -184,8 +184,8 @@ class Config(Strict):
 
     @model_validator(mode="after")
     def _references(self) -> Config:
-        if self.test_check not in self.required_checks:
-            raise ValueError("test_check must be one of required_checks")
+        if not set(self.test_checks) <= set(self.required_checks):
+            raise ValueError("every one of test_checks must also be in required_checks")
         if QA_CHECK in (*self.required_checks, *self.infra_checks):
             raise ValueError(f"{QA_CHECK!r} is set by ForgeZ after CI, so it cannot wait for it")
         for profile in self.roles.model_dump().values():
