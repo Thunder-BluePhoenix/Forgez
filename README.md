@@ -2,9 +2,9 @@
 
 ForgeZ is an automated software factory. This repository holds its controller, which takes an
 approved task through failing tests, an implementation, CI, bounded repairs, an independent QA check
-and human review.
-Agents run in Oh My Pi (OMP) and code lives in Gitea. You drive it from Discord or through its HTTP
-API.
+and human review. It also holds the [Frappe Bench test environment](infra/bench/README.md) that CI
+runs in. Agents run in Oh My Pi (OMP) and code lives in Gitea. You drive it from Discord or through
+its HTTP API.
 
 ## How a task moves
 
@@ -225,8 +225,8 @@ database, see [the operating guide](infra/host/README.md#back-up-and-restore).
 ## Known limits
 
 - QA's findings are a model's judgement. CI proves the tests, not that QA thought of every case.
-- The controller cannot tell *why* the first tests fail. Put environment setup in its own CI job and
-  list it in `infra_checks`, and read the tests during review.
+- The controller cannot tell *why* the first tests fail. The Bench workflow reports a broken
+  environment as its own check, listed in `infra_checks`. Read the tests during review.
 - If the controller is killed during a run, only the model calls that had finished are counted.
 - One controller process serves one repository.
 
@@ -235,3 +235,6 @@ database, see [the operating guide](infra/host/README.md#back-up-and-restore).
 ```sh
 pytest -n auto && ruff check . && mypy
 ```
+
+The tests that run a real Bench are skipped unless you build its image. See
+[infra/bench/README.md](infra/bench/README.md).

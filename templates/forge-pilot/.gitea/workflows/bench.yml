@@ -1,0 +1,33 @@
+name: Bench verification
+on: [pull_request]
+
+jobs:
+  bench-test:
+    runs-on: forge-bench
+    timeout-minutes: 30
+    outputs:
+      environment: ${{ steps.bench.outputs.environment }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run isolated Bench suite
+        id: bench
+        env:
+          FORGEZ_APP: forge_pilot
+          FORGEZ_SHA: ${{ github.event.pull_request.head.sha }}
+        run: /opt/forgez/ci/run_bench_tests.sh
+
+  # Fails only when bench-test could not judge the commit. The controller lists
+  # it under infra_checks, so a broken environment never starts a repair.
+  bench-environment:
+    runs-on: forge-bench
+    needs: [bench-test]
+    if: always()
+    timeout-minutes: 5
+    steps:
+      - name: Check that the Bench environment worked
+        env:
+          ENVIRONMENT: ${{ needs.bench-test.outputs.environment }}
+        run: test "$ENVIRONMENT" = ok

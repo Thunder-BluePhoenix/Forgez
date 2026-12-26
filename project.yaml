@@ -11,8 +11,8 @@ gitea:
 # Copy these names from a commit's status list in Gitea.
 required_checks: ["Bench verification / bench-test (pull_request)"]
 test_check: "Bench verification / bench-test (pull_request)"
-# Optional separate setup job. If it fails, no repair is started.
-infra_checks: []
+# Fails when the test environment broke. No repair is started then.
+infra_checks: ["Bench verification / bench-environment (pull_request)"]
 
 test_paths: ["**/test_*.py"]
 protected_paths: ["pyproject.toml", "setup.cfg"]
