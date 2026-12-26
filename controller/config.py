@@ -33,9 +33,15 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+# The commit status that carries QA's verdict in Gitea.
+QA_CHECK = "ForgeZ / QA"
+
+
 class Limits(Strict):
     repair_attempts: int = Field(3, ge=0)
     review_rounds: int = Field(4, ge=0)
+    # How often QA may report a defect before a person has to decide.
+    discussion_rounds: int = Field(4, ge=0)
     run_failures: int = Field(3, ge=1)
     concurrent_writers: int = Field(1, ge=1)
     max_minutes_per_attempt: int = Field(30, ge=1)
@@ -76,8 +82,10 @@ class ModelProfile(Strict):
 
 
 class Roles(Strict):
+    lead: str
     test_writer: str
     developer: str
+    qa: str
 
 
 class Sandbox(Strict):
@@ -154,9 +162,18 @@ class Config(Strict):
     def _references(self) -> Config:
         if self.test_check not in self.required_checks:
             raise ValueError("test_check must be one of required_checks")
-        for role in (self.roles.test_writer, self.roles.developer):
-            if role not in self.models:
-                raise ValueError(f"role uses unknown model profile {role!r}")
+        if QA_CHECK in (*self.required_checks, *self.infra_checks):
+            raise ValueError(f"{QA_CHECK!r} is set by ForgeZ after CI, so it cannot wait for it")
+        for profile in self.roles.model_dump().values():
+            if profile not in self.models:
+                raise ValueError(f"role uses unknown model profile {profile!r}")
+        # The same model reached through another provider is still the same model.
+        qa, developer = (
+            self.models[profile].model.rpartition("/")[2]
+            for profile in (self.roles.qa, self.roles.developer)
+        )
+        if qa == developer:
+            raise ValueError("roles.qa must use a different model from roles.developer")
         for name in self.discord.users.values() if self.discord else ():
             if name not in self.operators:
                 raise ValueError(f"discord.users names unknown operator {name!r}")

@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 
 MAX_LOG_CHARS = 12_000
+QA_SECTION = re.compile(r"<!-- forgez:qa -->.*<!-- /forgez:qa -->", re.DOTALL)
 JOB_URL = re.compile(r"/actions/runs/\d+/jobs/(\d+)$")
 
 PULL_EVENTS = {
@@ -132,6 +133,33 @@ class GiteaClient:
     def request_review(self, number: int, reviewers: list[str]) -> None:
         response = self._http.post(
             f"/pulls/{number}/requested_reviewers", json={"reviewers": reviewers}
+        )
+        response.raise_for_status()
+
+    def publish_qa(self, number: int, sha: str, context: str, summary: str, details: str) -> None:
+        """Show QA's verdict on a commit. Safe to repeat: it replaces what is there."""
+        pull = self.pull(number)
+        # A code block, longer than any inside it, keeps agent text from becoming markup.
+        longest = max((len(run) for run in re.findall(r"`+", details)), default=0)
+        fence = "`" * max(3, longest + 1)
+        section = (
+            f"<!-- forgez:qa -->\n**QA on {sha}:** {summary}\n\n"
+            f"{fence}text\n{details}\n{fence}\n<!-- /forgez:qa -->"
+        )
+        body, found = QA_SECTION.subn(lambda _: section, pull["body"] or "")
+        if not found:
+            body = f"{body}\n\n{section}".strip()
+        response = self._http.patch(f"/pulls/{number}", json={"body": body})
+        response.raise_for_status()
+        # Last, because branch protection may let a person merge once this is here.
+        response = self._http.post(
+            f"/statuses/{sha}",
+            json={
+                "context": context,
+                "state": "success",
+                "description": summary,
+                "target_url": pull["html_url"],
+            },
         )
         response.raise_for_status()
 
