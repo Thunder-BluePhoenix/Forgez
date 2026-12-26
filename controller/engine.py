@@ -11,27 +11,55 @@ import json
 import logging
 import shutil
 import threading
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Executor
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from adapters.gitea import GiteaClient, Verdict
+from adapters.gitea import CheckResult, GiteaClient, Verdict
 from adapters.notify import Notifier
-from adapters.omp import AgentRunner, RunResult, RunSpec, Status
-from controller import policy
-from controller.config import Config
+from adapters.omp import AgentRunner, RunResult, RunSpec, Status, spent
+from controller import policy, reports
+from controller.config import QA_CHECK, Config
+from controller.evidence import failure_mark
+from controller.host import Host, measure, shortages
+from controller.monitor import Monitor
 from controller.prompts import build_prompt
-from controller.states import Kind, Phase, State
-from controller.store import Attempt, Conflict, LeaseLost, Store, Task, task_key
+from controller.service import notify
+from controller.states import ROLES, Kind, Phase, State
+from controller.store import Attempt, Conflict, Handoff, LeaseLost, Store, Task, task_key
 from controller.workspace import Workspace
 
 log = logging.getLogger("forgez.engine")
 
 RETRY_BASE_SECONDS = 30
 RECOVERY_RETRY_SECONDS = 30
+HOLD_SECONDS = 30
+TIDY_SECONDS = 3600
 AWAITING_CI = {State.RED_PENDING, State.CI_PENDING}
+LEAD_TOOLS = ("read", "grep", "glob")
+VERBS = {Kind.WRITE_TESTS: "add failing tests", Kind.QA: "add QA tests"}
+
+
+def handoff(sender: str, recipient: str, request: str) -> Handoff:
+    return {"sender": sender, "recipient": recipient, "request": request}
+
+
+def _verdict(report: reports.Report) -> str:
+    count = len(report.defects)
+    return f"{count} problem{'s' if count > 1 else ''} found" if count else "no problem found"
+
+
+@dataclass
+class Trouble:
+    """Something that keeps failing."""
+
+    since: float
+    last: float
+    error: str
 
 
 class Engine:
@@ -54,8 +82,18 @@ class Engine:
         self.notifier = notifier
         self.executor = executor
         self.stopping = False
+        self.measure: Callable[[], Host] = lambda: measure(config.data_dir)
+        self.troubles: dict[str, Trouble] = {}
+        # Why no new agent starts, although a task and a worker are ready.
+        self.holds: dict[str, str] = {}
+        self._hold_until = 0.0
+        self._tidy_at = 0.0
+        self.beat = time.monotonic()
         store.add_project(config.project, config.repo, config.base_branch)
         store.expire_all_leases()
+        # Left behind by a controller that was killed. Nothing else uses this directory.
+        shutil.rmtree(config.data_dir / "work", ignore_errors=True)
+        self.monitor = Monitor(self)
 
     def tick(self) -> None:
         steps: tuple[Callable[[], None], ...] = (
@@ -64,21 +102,43 @@ class Engine:
             self.reconcile,
             self.dispatch,
             self.deliver,
+            self.tidy,
+            self.monitor.watch,
         )
         for step in steps:
+            self.alive()
             try:
                 step()
-            except Exception:
+            except Exception as error:
                 log.exception("%s failed; it runs again on the next tick", step.__name__)
+                self._failed(step.__name__, error)
+            else:
+                self.troubles.pop(step.__name__, None)
+
+    def alive(self) -> None:
+        """Called between pieces of work. If this stops, the service manager restarts us."""
+        self.beat = time.monotonic()
+        notify("WATCHDOG=1")
+
+    def _failed(self, what: str, error: Exception) -> None:
+        now, text = self.store.clock(), f"{type(error).__name__}: {error}"[:300]
+        trouble = self.troubles.setdefault(what, Trouble(now, now, text))
+        trouble.last, trouble.error = now, text
 
     # Dispatch and execution
 
     def _role(self, kind: Kind) -> tuple[str, str]:
-        role = "test_writer" if kind is Kind.WRITE_TESTS else "developer"
+        role = ROLES[kind]
         return role, self.config.models[getattr(self.config.roles, role)].model
 
     def dispatch(self) -> None:
         while not self.stopping:
+            if (
+                not self.store.ready()
+                or len(self.store.live_attempts()) >= self.limits.concurrent_writers
+                or self._held_back()
+            ):
+                return
             leased = self.store.acquire(
                 self.limits.concurrent_writers, self.limits.lease_seconds, self._role
             )
@@ -86,8 +146,31 @@ class Engine:
                 return
             self.executor.submit(self.execute, *leased)
 
+    def _held_back(self) -> bool:
+        """An agent on a full machine, or with Gitea away, would only waste a run."""
+        now = self.store.clock()
+        if self.holds and now < self._hold_until:
+            return True
+        self._hold_until = now + HOLD_SECONDS
+        holds = shortages(self.measure(), self.config.alerts)
+        try:
+            self.gitea.branch(self.config.base_branch)
+        except Exception as error:
+            holds["gitea"] = f"Gitea does not answer: {error}"
+            self._failed("gitea", error)
+        else:
+            self.troubles.pop("gitea", None)
+        if holds and holds.keys() != self.holds.keys():
+            log.warning("no new agent runs: %s", "; ".join(holds.values()))
+        self.holds = holds
+        return bool(holds)
+
+    @staticmethod
+    def _run_name(attempt: Attempt) -> str:
+        return f"{task_key(attempt['task_id'])}-{attempt['number']}"
+
     def execute(self, task: Task, attempt: Attempt) -> None:
-        name = f"{task_key(task['id'])}-{attempt['number']}"
+        name = self._run_name(attempt)
         run_dir = self.config.data_dir / "runs" / name
         workdir = self.config.data_dir / "work" / name
         try:
@@ -161,12 +244,13 @@ class Engine:
         profile = self.config.models[getattr(self.config.roles, attempt["role"])]
         result = self.runner.run(
             RunSpec(
-                prompt=build_prompt(task, self.config),
+                prompt=build_prompt(task | {"base_sha": base}, self.config),
                 workdir=workdir.resolve(),
                 run_dir=run_dir.resolve(),
                 profile=profile,
                 max_seconds=self.limits.max_minutes_per_attempt * 60,
                 max_cost_usd=budget,
+                tools=LEAD_TOOLS if attempt["role"] == "lead" else None,
             ),
             lambda: not (self.stopping or lost.is_set()),
         )
@@ -174,7 +258,137 @@ class Engine:
         if result.status is not Status.SUCCESS:
             self._run_failed(task, attempt, result)
             return
-        self._publish(task, attempt, parent, workdir)
+        kind = Kind(attempt["kind"])
+        if kind is Kind.PLAN:
+            self._planned(task, attempt, result.text)
+        elif kind is Kind.TRIAGE:
+            self._ruled(task, attempt, result.text)
+        elif kind is Kind.QA:
+            self._checked(task, attempt, parent, workdir, result.text)
+        else:
+            self._publish(task, attempt, parent, workdir)
+
+    def _planned(self, task: Task, attempt: Attempt, text: str) -> None:
+        try:
+            plan = reports.parse(reports.Plan, text)
+        except ValueError as error:
+            self._try_again(task, attempt, "rejected", str(error))
+            return
+        done: dict[str, Any] = {"run_failures": 0, "rejection": ""}
+        if plan.decision == "ask":
+            self._ask_person(attempt, plan.message)
+            return
+        self.store.finish(
+            attempt,
+            "success",
+            State.QUEUED,
+            reason=f"criteria confirmed: {plan.message}",
+            handoff=handoff("lead", "test_writer", "write failing tests for the criteria"),
+            next_kind=Kind.WRITE_TESTS,
+            brief=plan.message,
+            **done,
+        )
+
+    def _ask_person(self, attempt: Attempt, question: str) -> None:
+        self.store.finish(
+            attempt,
+            "success",
+            State.BLOCKED,
+            reason=f"the lead asks: {question}",
+            handoff=handoff("lead", "person", "answer the question, then retry with a note"),
+            run_failures=0,
+            rejection="",
+        )
+
+    def _ruled(self, task: Task, attempt: Attempt, text: str) -> None:
+        """Act on the lead's decision about a defect. The limits still apply."""
+        try:
+            ruling = reports.parse(reports.Ruling, text)
+        except ValueError as error:
+            self._try_again(task, attempt, "rejected", str(error))
+            return
+        done: dict[str, Any] = {"run_failures": 0, "rejection": ""}
+        if ruling.decision == "ask":
+            self._ask_person(attempt, ruling.message)
+        elif ruling.decision == "return_to_qa":
+            self.store.finish(
+                attempt,
+                "success",
+                State.QUEUED,
+                reason=f"the lead does not accept the defect: {ruling.message}",
+                handoff=handoff("lead", "qa", "check this commit again"),
+                next_kind=Kind.QA,
+                qa_sha=None,
+                feedback=f"The lead did not accept QA's last report:\n{ruling.message}",
+                **done,
+            )
+        else:
+            report, _ = reports.load(task["qa_report"])
+            done |= {
+                "next_kind": Kind.REPAIR,
+                "feedback": "\n\n".join(
+                    [
+                        f"The lead's decision:\n{ruling.message}",
+                        "QA's defects:\n" + ("\n".join(report.defects) or "see the CI result"),
+                        task["feedback"],
+                    ]
+                ),
+            }
+            if task["repair_attempts"] >= self.limits.repair_attempts:
+                self.store.finish(
+                    attempt,
+                    "success",
+                    State.FIX_REQUIRED,
+                    State.ESCALATED,
+                    reason=f"defect confirmed, but all {self.limits.repair_attempts} repairs are"
+                    f" used: {ruling.message}",
+                    handoff=handoff("lead", "person", "decide whether to continue"),
+                    **done,
+                )
+                return
+            self.store.finish(
+                attempt,
+                "success",
+                State.FIX_REQUIRED,
+                State.QUEUED,
+                reason=f"defect confirmed: {ruling.message}",
+                handoff=handoff("lead", "developer", "fix the defect"),
+                repair_attempts=task["repair_attempts"] + 1,
+                **done,
+            )
+
+    def _checked(self, task: Task, attempt: Attempt, parent: str, workdir: Path, text: str) -> None:
+        """Keep QA's report, and push its tests so that CI can judge them."""
+        tests = self.config.test_paths
+        tree = self.workspace.snapshot(workdir, parent)
+        changes = self.workspace.changes(parent, tree)
+        now = self.workspace.locked_files(tree, tests)
+        before = self.workspace.locked_files(task["spec_sha"], tests)
+        found = [
+            f"{path}: QA may not change a test it did not add"
+            for path, meta in before.items()
+            if now.get(path) != meta
+        ]
+        if changes:
+            found += policy.violations(
+                changes,
+                writing_tests=True,
+                test_paths=tests,
+                protected=self.config.all_protected,
+                max_files=self.limits.max_changed_files,
+            )
+        try:
+            report = reports.parse_report(text, len(json.loads(task["acceptance"])))
+        except ValueError as error:
+            found.append(str(error))
+        if found:
+            self._try_again(task, attempt, "rejected", "\n".join(found[:20]))
+            return
+        attempt = attempt | {"report": reports.dump(report, sorted(now.keys() - before.keys()))}
+        if changes:
+            self._push(task, attempt, parent, tree)
+        else:
+            self._published(task, attempt, parent)
 
     def _publish(self, task: Task, attempt: Attempt, parent: str, workdir: Path) -> None:
         writing_tests = attempt["kind"] == Kind.WRITE_TESTS
@@ -192,24 +406,35 @@ class Engine:
             if self.workspace.locked_files(tree, tests) != self.workspace.locked_files(
                 task["locked_sha"], tests
             ):
-                found = ["test files differ from the failing-test commit"]
+                found = ["test files differ from the last test commit"]
         if found:
             self._try_again(task, attempt, "rejected", "\n".join(found[:20]))
             return
-        verb = "add failing tests" if writing_tests else attempt["kind"].replace("_", " ")
+        self._push(task, attempt, parent, tree)
+
+    def _push(self, task: Task, attempt: Attempt, parent: str, tree: str) -> None:
+        kind = Kind(attempt["kind"])
+        verb = VERBS.get(kind, kind.replace("_", " "))
         head = self.workspace.commit(
             tree,
             parent,
             f"{task_key(task['id'])}: {verb}\n\n{task['title']}\n\n"
             f"ForgeZ-Attempt: {attempt['number']}\nForgeZ-Model: {attempt['model']}",
         )
-        self.store.record_intent(attempt, head)
+        self.store.record_intent(attempt, head, attempt["report"])
         self.workspace.push(head, task["branch"], task["head_sha"])
         self._published(task, attempt, head)
 
     def _published(self, task: Task, attempt: Attempt, head: str) -> None:
         """The commit is on the branch. Safe to repeat after a crash."""
         updates: dict[str, Any] = {}
+        reason = f"pushed {head[:10]}"
+        if attempt["kind"] == Kind.QA:
+            updates = {"qa_sha": head, "qa_report": attempt["report"], "locked_sha": head}
+            report, _ = reports.load(attempt["report"])
+            reason = f"QA checked {task['head_sha'][:10]}: {_verdict(report)}" + (
+                f"; its tests are in {head[:10]}" if head != task["head_sha"] else ""
+            )
         path = [State.RED_PENDING if task["phase"] == Phase.RED else State.CI_PENDING]
         if task["pr_number"] is None:
             pull = self.gitea.ensure_pull(
@@ -218,14 +443,14 @@ class Engine:
                 f"{task_key(task['id'])}: {task['title']}",
                 self._pull_body(task),
             )
-            updates = {"pr_number": pull["number"], "pr_url": pull["html_url"]}
+            updates |= {"pr_number": pull["number"], "pr_url": pull["html_url"]}
             path.insert(0, State.PR_OPEN)
         now = self.store.clock()
         self.store.finish(
             attempt,
             "success",
             *path,
-            reason=f"pushed {head[:10]}",
+            reason=reason,
             head_sha=head,
             external_sha=None,
             run_failures=0,
@@ -240,7 +465,7 @@ class Engine:
         return (
             f"{task['requirement']}\n\n**Acceptance criteria**\n{criteria}\n\n"
             "The first commit adds failing tests on purpose. Those test files are locked "
-            "afterwards. Only a person may merge this."
+            "afterwards. QA may add more tests. Only a person may merge this."
         )
 
     def _run_failed(self, task: Task, attempt: Attempt, result: RunResult) -> None:
@@ -291,11 +516,19 @@ class Engine:
             task = self.store.task(attempt["task_id"])
             # Hold the lease while looking, so an outage does not hammer Gitea.
             self.store.heartbeat(attempt, RECOVERY_RETRY_SECONDS)
+            self._book_lost_run(attempt)
             head = attempt["head_sha"]
             if head and self.workspace.remote_head(task["branch"]) == head:
                 self._published(task, attempt, head)
             else:
                 self._try_again(task, attempt, "lost", "the worker stopped before publishing")
+
+    def _book_lost_run(self, attempt: Attempt) -> None:
+        """Count what a run had cost when its controller died, so the task's cap still holds."""
+        run_dir = self.config.data_dir / "runs" / self._run_name(attempt)
+        shutil.rmtree(run_dir / "home", ignore_errors=True)
+        if attempt["usage"] == "{}" and (used := spent(run_dir, attempt["model"])):
+            self.store.record_usage(attempt, used.usage, used.cost_usd, used.summary)
 
     # Events
 
@@ -314,6 +547,8 @@ class Engine:
 
     def reconcile(self) -> None:
         for task in self.store.due_for_check():
+            self.alive()
+            name = f"check of {task_key(task['id'])}"
             self.store.schedule_check(
                 task["id"], self.store.clock() + self.limits.reconcile_seconds
             )
@@ -321,8 +556,11 @@ class Engine:
                 self._reconcile(task)
             except Conflict as error:
                 log.info("%s", error)
-            except Exception:
+            except Exception as error:
                 log.exception("could not check %s", task_key(task["id"]))
+                self._failed(name, error)
+                continue
+            self.troubles.pop(name, None)
 
     def _reconcile(self, task: Task) -> None:
         pull = self.gitea.pull(task["pr_number"])
@@ -378,28 +616,105 @@ class Engine:
             )
         elif red:
             self._red_result(task, result.verdict, result.job_ids)
+        elif task["qa_sha"] == task["head_sha"]:
+            self._qa_result(task, result)
         elif result.verdict is Verdict.SUCCESS:
             self.store.move(
-                task, State.REVIEW_PENDING, reason=result.detail, feedback="", next_check_at=0
-            )
-        elif task["repair_attempts"] >= self.limits.repair_attempts:
-            self.store.move(
                 task,
-                State.FIX_REQUIRED,
-                State.ESCALATED,
-                reason=f"{result.detail}; all {self.limits.repair_attempts} repairs are used",
-                feedback=self.gitea.logs(result.job_ids),
+                State.QUEUED,
+                reason=result.detail,
+                handoff=handoff("developer", "qa", "check this commit against the criteria"),
+                next_kind=Kind.QA,
+                feedback="",
+                rejection="",
             )
+        else:
+            self._ci_failed(task, result.detail, self.gitea.logs(result.job_ids))
+
+    def _ci_failed(self, task: Task, detail: str, evidence: str) -> None:
+        """Start one more repair, unless the limit is reached or repairs change nothing."""
+        used, mark = task["repair_attempts"], failure_mark(evidence)
+        same = task["same_failures"] + 1 if mark and mark == task["failure_mark"] else 0
+        same = min(same, used)  # a retry or a review starts the count again
+        updates: dict[str, Any] = {
+            "feedback": evidence,
+            "failure_mark": mark,
+            "same_failures": same,
+        }
+        if used >= self.limits.repair_attempts:
+            stop = f"all {self.limits.repair_attempts} repairs are used"
+        elif same >= self.limits.repeated_failures:
+            stop = f"{same} repairs in a row left the same failure"
         else:
             self.store.move(
                 task,
                 State.FIX_REQUIRED,
                 State.QUEUED,
-                reason=result.detail,
+                reason=detail,
+                handoff=handoff("ci", "developer", "fix the failure"),
                 next_kind=Kind.REPAIR,
-                feedback=self.gitea.logs(result.job_ids),
-                repair_attempts=task["repair_attempts"] + 1,
+                repair_attempts=used + 1,
+                **updates,
             )
+            return
+        self.store.move(
+            task,
+            State.FIX_REQUIRED,
+            State.ESCALATED,
+            reason=f"{detail}; {stop}",
+            handoff=handoff("ci", "person", "decide whether to continue"),
+            next_kind=Kind.REPAIR,
+            **updates,
+        )
+
+    def _qa_result(self, task: Task, result: CheckResult) -> None:
+        """QA has reported on this commit and CI has run it, with QA's tests in it."""
+        report, tests = reports.load(task["qa_report"])
+        if result.verdict is Verdict.SUCCESS and not report.defects:
+            acceptance = json.loads(task["acceptance"])
+            summary = f"{len(acceptance)} of {len(acceptance)} criteria met"
+            self.gitea.publish_qa(
+                task["pr_number"],
+                task["head_sha"],
+                QA_CHECK,
+                summary,
+                reports.evidence_text(report, acceptance, tests),
+            )
+            self.store.move(
+                task,
+                State.REVIEW_PENDING,
+                reason=f"QA: {summary}; {result.detail}",
+                handoff=handoff("qa", "person", "review the code and the evidence"),
+                feedback="",
+                next_check_at=0,
+            )
+            return
+        if result.verdict is Verdict.SUCCESS:
+            found = "; ".join(report.defects)
+        else:
+            found = f"{_verdict(report)}, and with QA's tests CI {result.detail}"
+        updates = {
+            "next_kind": Kind.TRIAGE,
+            "feedback": f"CI on {task['head_sha'][:10]}: {result.detail}\n"
+            f"{self.gitea.logs(result.job_ids)}".strip(),
+        }
+        if task["discussion_rounds"] >= self.limits.discussion_rounds:
+            self.store.move(
+                task,
+                State.ESCALATED,
+                reason=f"all {self.limits.discussion_rounds} discussion rounds are used: {found}",
+                handoff=handoff("qa", "person", "decide whether to continue"),
+                **updates,
+            )
+            return
+        self.store.move(
+            task,
+            State.QUEUED,
+            reason=f"QA found a problem: {found}",
+            handoff=handoff("qa", "lead", "decide who acts on this"),
+            discussion_rounds=task["discussion_rounds"] + 1,
+            **updates,
+        )
 
     def _red_result(self, task: Task, verdict: Verdict, job_ids: list[int]) -> None:
         if verdict is Verdict.SUCCESS:
@@ -413,9 +728,11 @@ class Engine:
             task,
             State.QUEUED,
             reason="the new tests fail as expected; test files are now locked",
+            handoff=handoff("test_writer", "developer", "make these tests pass"),
             phase=Phase.GREEN,
             next_kind=Kind.IMPLEMENT,
             locked_sha=task["head_sha"],
+            spec_sha=task["head_sha"],
             feedback=self.gitea.logs(job_ids),
         )
 
@@ -424,11 +741,15 @@ class Engine:
         reviews = [r for r in unseen if r["login"] in self.config.gitea.reviewers]
         if not reviews:
             return
-        feedback = "\n\n".join(
+        request = "\n\n".join(
             "\n".join([f"{r['login']} on {r['commit_id'][:10]}: {r['body']}", *r["comments"]])
             for r in reviews
         )
-        updates = {"feedback": feedback, "last_review_id": max(r["id"] for r in reviews)}
+        updates = {
+            "feedback": "",
+            "guidance": f"{task['guidance']}\n\n{request}".strip(),
+            "last_review_id": max(r["id"] for r in reviews),
+        }
         who = reviews[-1]["login"]
         if task["review_rounds"] >= self.limits.review_rounds:
             self.store.move(
@@ -446,9 +767,12 @@ class Engine:
             State.QUEUED,
             actor=who,
             reason="changes requested",
+            handoff=handoff("person", "developer", "make the requested changes"),
             next_kind=Kind.REVIEW_FIX,
             review_rounds=task["review_rounds"] + 1,
-            repair_attempts=0,  # a person asked for new work, so it gets its own repairs
+            # A person asked for new work, so it gets its own repairs and discussion.
+            repair_attempts=0,
+            discussion_rounds=0,
             **updates,
         )
 
@@ -458,17 +782,22 @@ class Engine:
         self, task: Task, actor: str, note: str, rewrite_tests: bool, add_budget: float
     ) -> Task:
         """Release a stopped task, on top of whatever is on its branch now."""
+        if task["state"] not in (State.BLOCKED, State.ESCALATED):
+            raise Conflict(
+                f"{task_key(task['id'])} is {task['state']}; only a stopped task retries"
+            )
         updates = self._adopt(task) | {
             "run_failures": 0,
             "repair_attempts": 0,
+            "discussion_rounds": 0,
             "not_before": 0,
             "rejection": "",
             "budget_usd": task["budget_usd"] + add_budget,
         }
         if rewrite_tests:
-            updates |= {"phase": Phase.RED, "next_kind": Kind.WRITE_TESTS}
+            updates |= {"phase": Phase.RED, "next_kind": Kind.WRITE_TESTS, "qa_sha": None}
         if note:
-            updates["feedback"] = f"{task['feedback']}\n\n{actor}: {note}".strip()
+            updates["guidance"] = f"{task['guidance']}\n\n{actor}: {note}".strip()
         return self.store.move(
             task, State.QUEUED, actor=actor, reason=note or "retry authorized", **updates
         )
@@ -488,18 +817,46 @@ class Engine:
             **self._adopt(task),
         )
 
+    def request_review(self, task: Task, actor: str) -> Task:
+        """Ask the listed reviewers in Gitea to look at the commit that passed CI."""
+        if task["state"] != State.REVIEW_PENDING:
+            raise Conflict(
+                f"{task_key(task['id'])} is {task['state']}; a review needs a commit that passed CI"
+            )
+        if self.gitea.pull(task["pr_number"])["head"]["sha"] != task["head_sha"]:
+            raise Conflict("the pull request has a newer commit that ForgeZ has not checked")
+        reviewers = self.config.gitea.reviewers
+        self.gitea.request_review(task["pr_number"], reviewers)
+        self.store.note(
+            task["id"],
+            actor,
+            f"review of {task['head_sha'][:10]} requested: {', '.join(reviewers)}",
+        )
+        return self.store.task(task["id"])
+
     @staticmethod
     def _adopt(task: Task) -> dict[str, Any]:
         """Accept a commit a person pushed, including any change it made to the tests."""
         if task["external_sha"] is None:
             return {}
-        return {
+        locked = task["external_sha"] if task["locked_sha"] else None
+        updates = {
             "head_sha": task["external_sha"],
             "external_sha": None,
-            "locked_sha": task["external_sha"] if task["locked_sha"] else None,
+            "locked_sha": locked,
+            "spec_sha": locked,
+            "qa_sha": None,
         }
+        if task["next_kind"] == Kind.TRIAGE:
+            updates["next_kind"] = Kind.QA  # the report was about another commit
+        return updates
 
-    # Outbox
+    def halt(self, actor: str) -> None:
+        """Emergency stop: end every agent run now, and start none until a person resumes."""
+        stopped = self.store.halt(self.config.project, actor, f"emergency stop by {actor}")
+        log.warning("emergency stop by %s; %s runs ended", actor, len(stopped))
+
+    # Outbox and old files
 
     def deliver(self) -> None:
         for message in self.store.due_messages():
@@ -510,3 +867,16 @@ class Engine:
                 self.store.mark_unsent(message["id"])
             else:
                 self.store.mark_sent(message["id"])
+
+    def tidy(self) -> None:
+        """Delete old agent output. During an emergency stop it stays, as evidence."""
+        now = self.store.clock()
+        if now < self._tidy_at or self.store.project(self.config.project)["halted"]:
+            return
+        self._tidy_at = now + TIDY_SECONDS
+        runs = self.config.data_dir / "runs"
+        in_use = {self._run_name(attempt) for attempt in self.store.live_attempts()}
+        for run in runs.iterdir() if runs.exists() else ():
+            old = now - run.stat().st_mtime > self.limits.keep_run_days * 86400
+            if old and run.name not in in_use:
+                shutil.rmtree(run)

@@ -1,5 +1,6 @@
 """Leases, restarts and crashes."""
 
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -8,8 +9,8 @@ from pathlib import Path
 import pytest
 
 from adapters.omp import RunResult, Status
-from controller.store import LeaseLost, Store
-from tests.conftest import RED, Factory
+from controller.store import ADDED_COLUMNS, LeaseLost, Store
+from tests.conftest import RED, Factory, to_green
 
 
 def lease(store: Store, limit: int = 5):  # noqa: ANN201
@@ -52,7 +53,7 @@ def test_crash_after_push_does_not_run_the_agent_again(factory: Factory) -> None
 
     factory.engine.gitea.ensure_pull = crash  # type: ignore[method-assign]
     assert factory.tick()["state"] == "RUNNING"
-    pushed = factory.store.attempts(1)[0]["head_sha"]
+    pushed = factory.store.attempts(1)[1]["head_sha"]
     assert factory.gitea.head(factory.task["branch"]) == pushed
     factory.engine.gitea.ensure_pull = real_ensure  # type: ignore[method-assign]
     factory.restart()
@@ -102,3 +103,23 @@ def test_cancel_stops_a_running_agent_and_books_its_cost(tmp_path: Path) -> None
     assert factory.task["state"] == "CANCELLED"
     assert factory.task["cost_usd"] == pytest.approx(0.3)
     assert factory.workspace.remote_head(factory.task["branch"]) is None
+
+
+def test_a_database_from_before_project_pause_still_opens(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, repo TEXT, base_branch TEXT)")
+        db.execute("INSERT INTO projects VALUES ('pilot', 'r', 'main')")
+    Store(path)
+    assert Store(path).project("pilot")["paused"] == 0
+
+
+def test_a_task_from_before_qa_goes_on(factory: Factory) -> None:
+    to_green(factory)
+    old = factory.task["locked_sha"]
+    with sqlite3.connect(factory.store.path) as db:
+        for table, name, _ in ADDED_COLUMNS:
+            db.execute(f"ALTER TABLE {table} DROP COLUMN {name}")
+    factory.restart()
+    assert factory.task["spec_sha"] == old
+    assert factory.ci("success")["state"] == "REVIEW_PENDING"

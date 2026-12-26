@@ -15,11 +15,16 @@ def test_red_to_green_to_review_to_merge(factory: Factory) -> None:
     assert factory.states() == [
         "APPROVED",
         "QUEUED",
+        "RUNNING",  # the lead confirms the criteria
+        "QUEUED",
         "RUNNING",
         "PR_OPEN",
         "RED_PENDING",
         "QUEUED",
         "RUNNING",
+        "CI_PENDING",
+        "QUEUED",
+        "RUNNING",  # QA
         "CI_PENDING",
         "REVIEW_PENDING",
     ]
@@ -37,7 +42,7 @@ def test_expected_red_failure_uses_no_repair(factory: Factory) -> None:
     to_green(factory)
     assert factory.task["repair_attempts"] == 0
     assert "FIX_REQUIRED" not in factory.states()
-    assert factory.task["locked_sha"] == factory.store.attempts(1)[0]["head_sha"]
+    assert factory.task["locked_sha"] == factory.store.attempts(1)[1]["head_sha"]
 
 
 def test_red_tests_that_pass_are_refused(factory: Factory) -> None:
@@ -52,6 +57,7 @@ def test_failures_are_repaired_up_to_the_cap_then_escalated(factory: Factory) ->
     count = iter(range(100))
     to_green(factory, lambda d: write("app.py", f"x = {next(count)}\n")(d))
     for used in (1, 2, 3):
+        factory.gitea.log = f"AssertionError: blank name accepted in place {used}"
         task = factory.ci("failure")
         assert (task["state"], task["repair_attempts"]) == ("CI_PENDING", used)
         factory.setup_ok()
@@ -188,10 +194,10 @@ def test_foreign_push_stops_the_task_until_a_person_accepts_it(
 
 def test_stale_pull_request_head_is_not_a_foreign_push(factory: Factory) -> None:
     to_green(factory)
-    factory.gitea.lagging_head = factory.store.attempts(1)[0]["head_sha"]
+    factory.gitea.lagging_head = factory.store.attempts(1)[1]["head_sha"]
     assert factory.ci("success")["state"] == "CI_PENDING"
     factory.gitea.lagging_head = None
-    assert factory.tick()["state"] == "REVIEW_PENDING"
+    assert factory.ci("success")["state"] == "REVIEW_PENDING"
 
 
 def test_scope_changed_after_approval_is_not_run(factory: Factory) -> None:
@@ -212,10 +218,44 @@ def test_stale_revision_cannot_approve(factory: Factory) -> None:
 
 def test_paused_task_is_not_dispatched(factory: Factory) -> None:
     task_id = factory.submit(RED)
-    factory.store.set_paused(task_id, True)
+    factory.store.set_paused(task_id, True, "rahul")
     assert factory.tick()["state"] == "QUEUED"
-    factory.store.set_paused(task_id, False)
+    factory.store.set_paused(task_id, False, "rahul")
     assert factory.tick()["state"] == "RED_PENDING"
+
+
+def test_paused_project_dispatches_nothing(factory: Factory) -> None:
+    factory.submit(RED)
+    factory.store.set_project_paused("pilot", True)
+    factory.restart()
+    assert factory.tick()["state"] == "QUEUED"
+    factory.store.set_project_paused("pilot", False)
+    assert factory.tick()["state"] == "RED_PENDING"
+
+
+@pytest.mark.parametrize("state", ["RUNNING", "RED_PENDING"])
+def test_only_a_stopped_task_can_be_retried(factory: Factory, state: str) -> None:
+    factory.submit(RED)
+    if state == "RUNNING":
+        factory.store.acquire(1, 60, lambda kind: ("test_writer", "m"))
+    else:
+        factory.tick()
+    with pytest.raises(Conflict, match=state):
+        factory.engine.retry(factory.task, "rahul", "", False, 0)
+
+
+def test_review_is_requested_only_for_the_commit_that_passed(factory: Factory) -> None:
+    to_green(factory)
+    with pytest.raises(Conflict, match="passed CI"):
+        factory.engine.request_review(factory.task, "rahul")
+    factory.ci("success")
+    factory.gitea.lagging_head = "0" * 40
+    with pytest.raises(Conflict, match="newer commit"):
+        factory.engine.request_review(factory.task, "rahul")
+    factory.gitea.lagging_head = None
+    before = factory.task
+    assert factory.engine.request_review(before, "rahul") == before
+    assert factory.gitea.review_requests == [["rahul"]]
 
 
 def test_rewriting_tests_needs_a_person_and_moves_the_lock(factory: Factory) -> None:
@@ -227,7 +267,7 @@ def test_rewriting_tests_needs_a_person_and_moves_the_lock(factory: Factory) -> 
     factory.setup_ok()
     task = factory.ci("failure")
     assert task["state"] == "CI_PENDING"
-    assert task["locked_sha"] == factory.store.attempts(1)[2]["head_sha"]
+    assert task["locked_sha"] == factory.store.attempts(1)[3]["head_sha"]
 
 
 def test_failed_notifications_are_kept_and_retried(factory: Factory) -> None:
@@ -244,6 +284,6 @@ def test_failed_notifications_are_kept_and_retried(factory: Factory) -> None:
 def test_audit_is_kept_per_attempt(factory: Factory) -> None:
     to_green(factory)
     attempts = factory.store.attempts(1)
-    assert [a["kind"] for a in attempts] == ["write_tests", "implement"]
-    assert json.loads(attempts[0]["usage"]) == {}
+    assert [a["kind"] for a in attempts] == ["plan", "write_tests", "implement"]
+    assert json.loads(attempts[1]["usage"]) == {}
     assert factory.task["cost_usd"] == pytest.approx(0.2)

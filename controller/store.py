@@ -17,11 +17,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from controller.states import TRANSITIONS, Kind, State
+from controller.states import TERMINAL, TRANSITIONS, Kind, State
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (
-  id TEXT PRIMARY KEY, repo TEXT NOT NULL, base_branch TEXT NOT NULL
+  id TEXT PRIMARY KEY, repo TEXT NOT NULL, base_branch TEXT NOT NULL,
+  paused INTEGER NOT NULL DEFAULT 0,
+  halted TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -36,14 +38,20 @@ CREATE TABLE IF NOT EXISTS tasks (
   revision INTEGER NOT NULL DEFAULT 1,
   paused INTEGER NOT NULL DEFAULT 0,
   branch TEXT NOT NULL DEFAULT '',
-  base_sha TEXT, locked_sha TEXT, head_sha TEXT, external_sha TEXT,
+  -- spec_sha has the tests QA may not change; locked_sha also has the ones QA added.
+  base_sha TEXT, spec_sha TEXT, locked_sha TEXT, head_sha TEXT, external_sha TEXT,
+  qa_sha TEXT, qa_report TEXT,
   pr_number INTEGER, pr_url TEXT,
   repair_attempts INTEGER NOT NULL DEFAULT 0,
   review_rounds INTEGER NOT NULL DEFAULT 0,
+  discussion_rounds INTEGER NOT NULL DEFAULT 0,
   run_failures INTEGER NOT NULL DEFAULT 0,
   last_review_id INTEGER NOT NULL DEFAULT 0,
   budget_usd REAL NOT NULL,
   cost_usd REAL NOT NULL DEFAULT 0,
+  brief TEXT NOT NULL DEFAULT '',
+  -- What people wrote stays for the whole task; feedback is for the next run only.
+  guidance TEXT NOT NULL DEFAULT '',
   feedback TEXT NOT NULL DEFAULT '',
   rejection TEXT NOT NULL DEFAULT '',
   reason TEXT NOT NULL DEFAULT '',
@@ -51,7 +59,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   next_check_at REAL NOT NULL DEFAULT 0,
   ci_since REAL,
   created_at REAL NOT NULL,
-  updated_at REAL NOT NULL
+  updated_at REAL NOT NULL,
+  failure_mark TEXT NOT NULL DEFAULT '',
+  same_failures INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS attempts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -60,7 +70,7 @@ CREATE TABLE IF NOT EXISTS attempts (
   kind TEXT NOT NULL, role TEXT NOT NULL, model TEXT NOT NULL,
   lease_token TEXT NOT NULL, lease_expires_at REAL NOT NULL,
   base_sha TEXT, head_sha TEXT,
-  outcome TEXT, summary TEXT NOT NULL DEFAULT '',
+  outcome TEXT, summary TEXT NOT NULL DEFAULT '', report TEXT,
   usage TEXT NOT NULL DEFAULT '{}', cost_usd REAL NOT NULL DEFAULT 0,
   started_at REAL NOT NULL, finished_at REAL,
   UNIQUE (task_id, number)
@@ -94,12 +104,43 @@ CREATE TABLE IF NOT EXISTS audit (
   task_id INTEGER NOT NULL REFERENCES tasks(id),
   at REAL NOT NULL, actor TEXT NOT NULL,
   from_state TEXT NOT NULL, to_state TEXT NOT NULL,
-  revision INTEGER NOT NULL, head_sha TEXT, reason TEXT NOT NULL
+  revision INTEGER NOT NULL, head_sha TEXT, reason TEXT NOT NULL, handoff TEXT
+);
+CREATE TABLE IF NOT EXISTS alerts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at REAL NOT NULL, key TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('raised', 'cleared')), message TEXT NOT NULL
 );
 """
 
+# Columns that databases made by an earlier version do not have yet.
+ADDED_COLUMNS = (
+    ("projects", "paused", "INTEGER NOT NULL DEFAULT 0"),
+    ("tasks", "spec_sha", "TEXT"),
+    ("tasks", "qa_sha", "TEXT"),
+    ("tasks", "qa_report", "TEXT"),
+    ("tasks", "discussion_rounds", "INTEGER NOT NULL DEFAULT 0"),
+    ("tasks", "brief", "TEXT NOT NULL DEFAULT ''"),
+    ("tasks", "guidance", "TEXT NOT NULL DEFAULT ''"),
+    ("attempts", "report", "TEXT"),
+    ("audit", "handoff", "TEXT"),
+    ("projects", "halted", "TEXT NOT NULL DEFAULT ''"),
+    ("tasks", "failure_mark", "TEXT NOT NULL DEFAULT ''"),
+    ("tasks", "same_failures", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+READY = (
+    "state='QUEUED' AND paused=0 AND not_before<=?"
+    " AND project_id IN (SELECT id FROM projects WHERE paused=0)"
+)
+
+DRAFT_CREATED = "draft created"
+
 Task = dict[str, Any]
 Attempt = dict[str, Any]
+# Who asks whom for what: "sender", "recipient" and "request". The audit entry that
+# carries it has the rest: the work order, the commit, the reason and the next state.
+Handoff = dict[str, str]
 
 
 class Conflict(Exception):
@@ -132,6 +173,14 @@ class Store:
         try:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
+            db.execute("BEGIN IMMEDIATE")
+            for table, name, kind in ADDED_COLUMNS:
+                present = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+                if name not in present:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+                    if name == "spec_sha":
+                        db.execute("UPDATE tasks SET spec_sha=locked_sha")
+            db.execute("COMMIT")
         finally:
             db.close()
 
@@ -180,19 +229,33 @@ class Store:
         path: tuple[State, ...],
         actor: str,
         reason: str,
+        handoff: Handoff | None = None,
         **updates: Any,
     ) -> Task:
         now = self.clock()
         state, revision = State(task["state"]), task["revision"]
         head_sha = updates.get("head_sha", task["head_sha"])
-        for target in path:
+        for index, target in enumerate(path):
             if target not in TRANSITIONS[state]:
                 raise Conflict(f"{task_key(task['id'])} cannot go from {state} to {target}")
+            if target == State.REVIEW_PENDING and (not head_sha or task["qa_sha"] != head_sha):
+                raise Conflict(f"{task_key(task['id'])}: QA has not checked the current commit")
+            passed = handoff if index == len(path) - 1 else None
             revision += 1
             db.execute(
                 "INSERT INTO audit (task_id, at, actor, from_state, to_state, revision, head_sha,"
-                " reason) VALUES (?,?,?,?,?,?,?,?)",
-                (task["id"], now, actor, state, target, revision, head_sha, reason),
+                " reason, handoff) VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    task["id"],
+                    now,
+                    actor,
+                    state,
+                    target,
+                    revision,
+                    head_sha,
+                    reason,
+                    json.dumps(passed) if passed else None,
+                ),
             )
             message = {
                 "task": task_key(task["id"]),
@@ -203,6 +266,7 @@ class Store:
                 "reason": reason,
                 "head_sha": head_sha,
                 "pr_url": updates.get("pr_url", task["pr_url"]),
+                "handoff": passed,
             }
             db.execute(
                 "INSERT INTO outbox (type, destination, payload, created_at) VALUES (?,?,?,?)",
@@ -222,15 +286,60 @@ class Store:
         )
         return self._task(db, task["id"])
 
-    # Tasks
+    def _note(self, db: sqlite3.Connection, task: Task, actor: str, reason: str) -> None:
+        """Audit something that did not change the state."""
+        db.execute(
+            "INSERT INTO audit (task_id, at, actor, from_state, to_state, revision, head_sha,"
+            " reason) VALUES (?,?,?,?,?,?,?,?)",
+            (
+                task["id"],
+                self.clock(),
+                actor,
+                task["state"],
+                task["state"],
+                task["revision"],
+                task["head_sha"],
+                reason,
+            ),
+        )
+
+    def note(self, task_id: int, actor: str, reason: str) -> None:
+        with self._tx() as db:
+            self._note(db, self._task(db, task_id), actor, reason)
+
+    # Projects
 
     def add_project(self, project_id: str, repo: str, base_branch: str) -> None:
         with self._tx() as db:
             db.execute(
-                "INSERT INTO projects VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET"
-                " repo=excluded.repo, base_branch=excluded.base_branch",
+                "INSERT INTO projects (id, repo, base_branch) VALUES (?,?,?)"
+                " ON CONFLICT(id) DO UPDATE SET repo=excluded.repo,"
+                " base_branch=excluded.base_branch",
                 (project_id, repo, base_branch),
             )
+
+    def project(self, project_id: str) -> dict[str, Any]:
+        return self._all("SELECT * FROM projects WHERE id=?", project_id)[0]
+
+    def set_project_paused(self, project_id: str, paused: bool) -> dict[str, Any]:
+        with self._tx() as db:
+            db.execute("UPDATE projects SET paused=? WHERE id=?", (int(paused), project_id))
+            if not paused:
+                db.execute("UPDATE projects SET halted='' WHERE id=?", (project_id,))
+        return self.project(project_id)
+
+    def halt(self, project_id: str, actor: str, reason: str) -> list[Task]:
+        """Pause the project and revoke every lease. The tasks stop until a person retries them."""
+        with self._tx() as db:
+            db.execute("UPDATE projects SET paused=1, halted=? WHERE id=?", (reason, project_id))
+            running = db.execute("SELECT * FROM tasks WHERE state='RUNNING'").fetchall()
+            db.execute(
+                "UPDATE attempts SET outcome='revoked', finished_at=? WHERE outcome IS NULL",
+                (self.clock(),),
+            )
+            return [self._move(db, dict(task), (State.BLOCKED,), actor, reason) for task in running]
+
+    # Tasks
 
     def create_task(
         self,
@@ -245,13 +354,14 @@ class Store:
         with self._tx() as db:
             cursor = db.execute(
                 "INSERT INTO tasks (project_id, title, requirement, acceptance, created_by,"
-                " budget_usd, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                " next_kind, budget_usd, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
                 (
                     project_id,
                     title,
                     requirement,
                     json.dumps(acceptance),
                     actor,
+                    Kind.PLAN,
                     budget_usd,
                     now,
                     now,
@@ -260,7 +370,9 @@ class Store:
             task_id = cursor.lastrowid
             assert task_id is not None
             self._update(db, task_id, branch=f"forgez/fz-{task_id:03d}")
-            return self._task(db, task_id)
+            task = self._task(db, task_id)
+            self._note(db, task, actor, DRAFT_CREATED)
+            return task
 
     def task(self, task_id: int) -> Task:
         with self._tx() as db:
@@ -274,6 +386,13 @@ class Store:
 
     def audit(self, task_id: int) -> list[dict[str, Any]]:
         return self._all("SELECT * FROM audit WHERE task_id=? ORDER BY id", task_id)
+
+    def last_audit_id(self) -> int:
+        return self._all("SELECT coalesce(max(id), 0) AS id FROM audit")[0]["id"]
+
+    def audit_after(self, after: int, limit: int) -> list[dict[str, Any]]:
+        """The audit trail of every task, oldest first, for a reader that keeps its place."""
+        return self._all("SELECT * FROM audit WHERE id>? ORDER BY id LIMIT ?", after, limit)
 
     def move(
         self, task: Task, *path: State, actor: str = "controller", reason: str, **updates: Any
@@ -309,10 +428,14 @@ class Store:
         )
         return bool(rows)
 
-    def set_paused(self, task_id: int, paused: bool) -> Task:
+    def set_paused(self, task_id: int, paused: bool, actor: str) -> Task:
         with self._tx() as db:
-            self._task(db, task_id)
-            self._update(db, task_id, paused=int(paused), updated_at=self.clock())
+            task = self._task(db, task_id)
+            if task["state"] in TERMINAL:
+                raise Conflict(f"{task_key(task_id)} is already {task['state']}")
+            if bool(task["paused"]) != paused:
+                self._update(db, task_id, paused=int(paused), updated_at=self.clock())
+                self._note(db, task, actor, "paused" if paused else "resumed")
             return self._task(db, task_id)
 
     def cancel(self, task_id: int, actor: str) -> Task:
@@ -340,8 +463,7 @@ class Store:
             if live >= max_live:
                 return None
             row = db.execute(
-                "SELECT * FROM tasks WHERE state='QUEUED' AND paused=0 AND not_before<=?"
-                " ORDER BY updated_at, id LIMIT 1",
+                f"SELECT * FROM tasks WHERE {READY} ORDER BY updated_at, id LIMIT 1",
                 (now,),
             ).fetchone()
             if row is None:
@@ -399,23 +521,29 @@ class Store:
             db.execute("UPDATE attempts SET base_sha=? WHERE id=?", (parent, attempt["id"]))
             self._update(db, attempt["task_id"], base_sha=task_base)
 
-    def record_intent(self, attempt: Attempt, head_sha: str) -> None:
+    def record_intent(self, attempt: Attempt, head_sha: str, report: str | None = None) -> None:
         """Remember the commit before pushing it, so a crash after the push is recoverable."""
         with self._tx() as db:
             self._held(db, attempt)
-            db.execute("UPDATE attempts SET head_sha=? WHERE id=?", (head_sha, attempt["id"]))
+            db.execute(
+                "UPDATE attempts SET head_sha=?, report=? WHERE id=?",
+                (head_sha, report, attempt["id"]),
+            )
 
     def record_usage(
         self, attempt: Attempt, usage: dict[str, Any], cost_usd: float, summary: str
     ) -> None:
         """Book spend. This holds even for a cancelled attempt: the money is gone."""
         with self._tx() as db:
+            # Replace what was booked before, so that booking the same run twice is harmless.
+            db.execute(
+                "UPDATE tasks SET cost_usd = cost_usd + ?"
+                " - (SELECT cost_usd FROM attempts WHERE id=?) WHERE id=?",
+                (cost_usd, attempt["id"], attempt["task_id"]),
+            )
             db.execute(
                 "UPDATE attempts SET usage=?, cost_usd=?, summary=? WHERE id=?",
                 (json.dumps(usage), cost_usd, summary, attempt["id"]),
-            )
-            db.execute(
-                "UPDATE tasks SET cost_usd=cost_usd+? WHERE id=?", (cost_usd, attempt["task_id"])
             )
 
     def finish(
@@ -430,6 +558,13 @@ class Store:
             )
             task = self._task(db, attempt["task_id"])
             return self._move(db, task, path, "controller", reason, **updates)
+
+    def ready(self) -> list[Task]:
+        """Tasks that could start now if a worker were free."""
+        return self._all(f"SELECT * FROM tasks WHERE {READY} ORDER BY updated_at, id", self.clock())
+
+    def live_attempts(self) -> list[Attempt]:
+        return self._all("SELECT * FROM attempts WHERE outcome IS NULL ORDER BY id")
 
     def expired_attempts(self) -> list[Attempt]:
         return self._all(
@@ -525,3 +660,45 @@ class Store:
                 " not_before=? + min(3600, 5 << min(retry_count, 10)) WHERE id=?",
                 (self.clock(), message_id),
             )
+
+    def unsent(self) -> list[dict[str, Any]]:
+        return self._all("SELECT * FROM outbox WHERE sent_at IS NULL ORDER BY id")
+
+    # Alerts
+
+    def add_alert(self, key: str, kind: str, message: str) -> None:
+        with self._tx() as db:
+            db.execute(
+                "INSERT INTO alerts (at, key, kind, message) VALUES (?,?,?,?)",
+                (self.clock(), key, kind, message),
+            )
+
+    def open_alerts(self) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT * FROM alerts WHERE id IN (SELECT max(id) FROM alerts GROUP BY key)"
+            " AND kind='raised' ORDER BY id"
+        )
+
+    def last_alert_id(self) -> int:
+        return self._all("SELECT coalesce(max(id), 0) AS id FROM alerts")[0]["id"]
+
+    def alerts_after(self, after: int, limit: int) -> list[dict[str, Any]]:
+        return self._all("SELECT * FROM alerts WHERE id>? ORDER BY id LIMIT ?", after, limit)
+
+    # Recovery from a backup
+
+    def correct(self, task: Task, reason: str, **updates: Any) -> Task:
+        """Record what Gitea shows for a stopped task, without changing its state."""
+        with self._tx() as db:
+            self._update(db, task["id"], reason=reason, updated_at=self.clock(), **updates)
+            self._note(db, task, "controller", reason)
+            return self._task(db, task["id"])
+
+    def reserve_ids(self, highest: int) -> None:
+        """Never give a new task an ID up to this one, because Gitea already has its branch."""
+        with self._tx() as db:
+            used = db.execute("SELECT seq FROM sqlite_sequence WHERE name='tasks'").fetchone()
+            if used is None:
+                db.execute("INSERT INTO sqlite_sequence VALUES ('tasks', ?)", (highest,))
+            elif used["seq"] < highest:
+                db.execute("UPDATE sqlite_sequence SET seq=? WHERE name='tasks'", (highest,))

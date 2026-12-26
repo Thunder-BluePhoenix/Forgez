@@ -1,0 +1,42 @@
+[Unit]
+Description=ForgeZ controller
+Documentation=https://github.com/Thunder-BluePhoenix/Forgez/blob/main/infra/host/README.md
+Wants=network-online.target
+After=network-online.target
+# Keep trying for as long as it takes. The delay below grows to five minutes.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+User=forgez
+WorkingDirectory=/opt/forgez
+ExecStart=/opt/forgez/.venv/bin/python -m controller --config /etc/forgez/project.yaml
+EnvironmentFile=/etc/forgez/controller.env
+StateDirectory=forgez
+StateDirectoryMode=0700
+UMask=0077
+
+Restart=always
+RestartSec=5
+RestartSteps=6
+RestartMaxDelaySec=5min
+# A mistake in the config or a missing secret. Only a person can fix that.
+RestartPreventExitStatus=78
+# The engine must report in, not only the web server.
+WatchdogSec=10min
+
+# Signal only the controller. It ends its agents itself and puts their tasks back in the queue.
+KillMode=mixed
+TimeoutStopSec=2min
+# If an agent uses up the memory, lose the agent and not the controller.
+OOMPolicy=continue
+
+# bubblewrap must still be able to build its own sandbox inside this one. That rules out
+# RestrictNamespaces, ProtectKernelTunables and the other settings that cover parts of /proc.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

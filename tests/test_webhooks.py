@@ -97,12 +97,13 @@ def test_event_wakes_the_task_before_the_next_poll(factory: Factory, hook: Hook)
     factory.gitea.report(sha, "success")
     assert factory.tick(0)["state"] == "CI_PENDING"
     hook.send(ci_body(sha, result="success"), "one")
-    assert factory.tick(0)["state"] == "REVIEW_PENDING"
+    factory.tick(0)
+    assert factory.task["qa_sha"] == sha
 
 
 def test_success_for_an_old_commit_is_stale(factory: Factory, hook: Hook) -> None:
     to_green(factory)
-    old = factory.store.attempts(1)[0]["head_sha"]
+    old = factory.store.attempts(1)[1]["head_sha"]
     factory.gitea.report(old, "success")
     hook.send(ci_body(old, result="success"), "old")
     assert factory.tick()["state"] == "CI_PENDING"

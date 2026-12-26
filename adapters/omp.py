@@ -53,6 +53,7 @@ class RunSpec:
     profile: ModelProfile
     max_seconds: int
     max_cost_usd: float
+    tools: tuple[str, ...] | None = None  # None: the tools in the config
 
 
 @dataclass
@@ -61,6 +62,7 @@ class RunResult:
     summary: str = ""
     cost_usd: float = 0.0
     usage: dict[str, Any] = field(default_factory=dict)
+    text: str = ""  # the agent's whole last message
 
 
 class AgentRunner(Protocol):
@@ -80,6 +82,13 @@ class _Transcript:
     ended: bool = False
     wrong_model: str = ""
     error: str = ""
+
+    def usage(self) -> dict[str, Any]:
+        return {
+            "requests": self.requests,
+            "input_tokens": self.tokens_in,
+            "output_tokens": self.tokens_out,
+        }
 
     def read(self, line: str, model: str) -> None:
         try:
@@ -130,7 +139,7 @@ class OmpRunner:
             # With --no-tools, only the built-in tools named in --tools exist.
             "--no-tools",
             "--tools",
-            ",".join(self.config.tools),
+            ",".join(self.config.tools if spec.tools is None else spec.tools),
             # Nobody is there to answer a prompt; the sandbox is the boundary.
             "--approval-mode",
             "yolo",
@@ -293,12 +302,7 @@ class OmpRunner:
     @staticmethod
     def _result(code: int, seen: _Transcript, stopped: str, spec: RunSpec) -> RunResult:
         def result(status: Status, summary: str) -> RunResult:
-            usage = {
-                "requests": seen.requests,
-                "input_tokens": seen.tokens_in,
-                "output_tokens": seen.tokens_out,
-            }
-            return RunResult(status, summary[:4000], seen.cost, usage)
+            return RunResult(status, summary[:4000], seen.cost, seen.usage(), seen.text)
 
         if stopped == "cancelled":
             return result(Status.CANCELLED, stopped)
@@ -321,6 +325,18 @@ class OmpRunner:
         return result(Status.SUCCESS, seen.text)
 
 
+def spent(run_dir: Path, model: str) -> RunResult | None:
+    """What a run had used by the time its controller died, from the output it saved."""
+    seen = _Transcript()
+    try:
+        with (run_dir / "events.jsonl").open(errors="replace") as lines:
+            for line in lines:
+                seen.read(line, model)
+    except FileNotFoundError:
+        return None
+    return RunResult(Status.FAILED, "the controller stopped", seen.cost, seen.usage())
+
+
 def _copy(
     source: IO[str],
     target: Path,
@@ -330,7 +346,8 @@ def _copy(
 ) -> None:
     """Save a stream with credentials removed. Keep draining it after the limit."""
     written = 0
-    with target.open("w") as out:
+    # Line by line, so that what a killed controller had read can still be counted.
+    with target.open("w", buffering=1) as out:
         for line in source:
             for value in hidden:
                 line = line.replace(value, "[redacted]")

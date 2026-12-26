@@ -92,12 +92,21 @@ class Workspace:
             )
 
     def remote_head(self, branch: str) -> str | None:
-        ref = f"refs/heads/{branch}"
-        for line in self._git("ls-remote", self.clone_url, ref, auth=True).splitlines():
+        return self.remote_heads(branch).get(branch)
+
+    def remote_heads(self, pattern: str) -> dict[str, str]:
+        """Branches that match a Git ref pattern, with their commits."""
+        found = {}
+        refs = f"refs/heads/{pattern}"
+        for line in self._git("ls-remote", self.clone_url, refs, auth=True).splitlines():
             sha, _, name = line.partition("\t")
-            if name == ref:
-                return sha
-        return None
+            found[name.removeprefix("refs/heads/")] = sha
+        return found
+
+    def subjects(self, base: str, head: str) -> list[tuple[str, str]]:
+        """The first line of each commit after ``base``, oldest first."""
+        log = self._git("log", "--reverse", "--format=%H%x09%s", f"{base}..{head}")
+        return [(sha, text) for sha, _, text in (x.partition("\t") for x in log.splitlines())]
 
     def checkout(self, sha: str, branch: str, dest: Path) -> None:
         dest.mkdir(parents=True)

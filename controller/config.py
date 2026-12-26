@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -33,9 +33,15 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+# The commit status that carries QA's verdict in Gitea.
+QA_CHECK = "ForgeZ / QA"
+
+
 class Limits(Strict):
     repair_attempts: int = Field(3, ge=0)
     review_rounds: int = Field(4, ge=0)
+    # How often QA may report a defect before a person has to decide.
+    discussion_rounds: int = Field(4, ge=0)
     run_failures: int = Field(3, ge=1)
     concurrent_writers: int = Field(1, ge=1)
     max_minutes_per_attempt: int = Field(30, ge=1)
@@ -44,6 +50,10 @@ class Limits(Strict):
     ci_timeout_minutes: int = Field(60, ge=1)
     lease_seconds: int = Field(60, ge=5)
     reconcile_seconds: int = Field(30, ge=1)
+    # Stop early when this many repairs in a row left exactly the same failure.
+    repeated_failures: int = Field(2, ge=1)
+    # Agent output under data_dir/runs is deleted after this many days.
+    keep_run_days: int = Field(30, ge=1)
 
 
 class ModelProfile(Strict):
@@ -76,8 +86,10 @@ class ModelProfile(Strict):
 
 
 class Roles(Strict):
+    lead: str
     test_writer: str
     developer: str
+    qa: str
 
 
 class Sandbox(Strict):
@@ -99,6 +111,24 @@ class Omp(Strict):
     sandbox: Sandbox = Sandbox()
 
 
+class Alerts(Strict):
+    """When to call a person. The three resource limits also hold back new agent runs."""
+
+    queue_minutes: int = Field(default=10, ge=1)
+    # Longer than a normal CI run, shorter than limits.ci_timeout_minutes.
+    ci_minutes: int = Field(default=30, ge=1)
+    failing_minutes: int = Field(default=5, ge=1)
+    min_free_disk_gb: float = Field(default=5, ge=0)
+    min_free_memory_mb: int = Field(default=1024, ge=0)
+    max_load_per_cpu: float = Field(default=4, gt=0)
+
+
+class Backups(Strict):
+    dir: Path
+    keep: int = Field(default=14, ge=1)
+    max_age_hours: int = Field(default=36, ge=1)
+
+
 class Gitea(Strict):
     url: str
     bot_user: str
@@ -112,6 +142,20 @@ class Gitea(Strict):
         if self.bot_user in self.reviewers:
             raise ValueError("the bot account cannot be a reviewer")
         return self
+
+
+class Discord(Strict):
+    """Settings for the Discord bridge. The controller itself does not use them."""
+
+    guild_id: int
+    # Commands work in this channel and its threads. Each task gets a thread here.
+    channel_id: int
+    # A person needs this role and an entry in ``users``.
+    role_id: int
+    # Discord user ID -> the name under ``operators`` they act as.
+    users: dict[int, str] = Field(min_length=1)
+    token_env: str = "DISCORD_BOT_TOKEN"
+    controller_url: str = "http://127.0.0.1:8080"
 
 
 class Config(Strict):
@@ -134,14 +178,29 @@ class Config(Strict):
     omp: Omp = Omp()
     # API caller name -> environment variable holding that caller's token.
     operators: dict[str, str] = Field(min_length=1)
+    discord: Discord | None = None
+    alerts: Alerts = Alerts()
+    backups: Backups | None = None
 
     @model_validator(mode="after")
     def _references(self) -> Config:
         if self.test_check not in self.required_checks:
             raise ValueError("test_check must be one of required_checks")
-        for role in (self.roles.test_writer, self.roles.developer):
-            if role not in self.models:
-                raise ValueError(f"role uses unknown model profile {role!r}")
+        if QA_CHECK in (*self.required_checks, *self.infra_checks):
+            raise ValueError(f"{QA_CHECK!r} is set by ForgeZ after CI, so it cannot wait for it")
+        for profile in self.roles.model_dump().values():
+            if profile not in self.models:
+                raise ValueError(f"role uses unknown model profile {profile!r}")
+        # The same model reached through another provider is still the same model.
+        qa, developer = (
+            self.models[profile].model.rpartition("/")[2]
+            for profile in (self.roles.qa, self.roles.developer)
+        )
+        if qa == developer:
+            raise ValueError("roles.qa must use a different model from roles.developer")
+        for name in self.discord.users.values() if self.discord else ():
+            if name not in self.operators:
+                raise ValueError(f"discord.users names unknown operator {name!r}")
         return self
 
     @property
@@ -152,11 +211,19 @@ class Config(Strict):
 def load_config(path: Path) -> Config:
     config = Config.model_validate(yaml.safe_load(path.read_text()))
     root = path.resolve().parent
-    return config.model_copy(update={"data_dir": root / config.data_dir})
+    changed: dict[str, Any] = {"data_dir": root / config.data_dir}
+    if config.backups:
+        folder = root / config.backups.dir
+        changed["backups"] = config.backups.model_copy(update={"dir": folder})
+    return config.model_copy(update=changed)
+
+
+class MissingSecret(RuntimeError):
+    pass
 
 
 def secret(name: str) -> str:
     value = os.environ.get(name, "")
     if not value:
-        raise RuntimeError(f"environment variable {name} is not set")
+        raise MissingSecret(f"environment variable {name} is not set")
     return value

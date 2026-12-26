@@ -9,8 +9,11 @@ Webhook handlers only store the event. They never start work.
 import hashlib
 import hmac
 import json
+import logging
+import time
 from typing import Annotated, Any
 
+import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -18,9 +21,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from adapters.gitea import normalize, signature_ok
 from controller.config import Config
 from controller.engine import Engine
+from controller.report import report
+from controller.service import STALL_SECONDS
 from controller.store import Conflict, NotFound, Store, Task, task_key
 
+log = logging.getLogger("forgez.api")
+
 MAX_WEBHOOK_BYTES = 1_000_000
+AUDIT_PAGE = 100
 
 
 class Body(BaseModel):
@@ -72,6 +80,9 @@ def create_app(
 
     @app.get("/healthz")
     def health() -> dict[str, str]:
+        """No sign-in, for an uptime check. The engine must be moving, not only this server."""
+        if time.monotonic() - engine.beat > STALL_SECONDS:
+            raise HTTPException(503, "the engine has stopped")
         return {"status": "ok"}
 
     @app.post("/webhooks/gitea", status_code=202)
@@ -147,15 +158,72 @@ def create_app(
         return view(engine.recheck(store.task(task_id), who))
 
     @app.post("/tasks/{task_id}/pause")
-    def pause(task_id: int, _: Operator) -> dict[str, Any]:
-        return view(store.set_paused(task_id, True))
+    def pause(task_id: int, who: Operator) -> dict[str, Any]:
+        return view(store.set_paused(task_id, True, who))
 
     @app.post("/tasks/{task_id}/resume")
-    def resume(task_id: int, _: Operator) -> dict[str, Any]:
-        return view(store.set_paused(task_id, False))
+    def resume(task_id: int, who: Operator) -> dict[str, Any]:
+        return view(store.set_paused(task_id, False, who))
+
+    @app.post("/tasks/{task_id}/request-review")
+    def request_review(task_id: int, who: Operator) -> dict[str, Any]:
+        try:
+            return view(engine.request_review(store.task(task_id), who))
+        except httpx.HTTPError as error:
+            raise HTTPException(502, f"Gitea did not accept the request: {error}") from error
 
     @app.post("/tasks/{task_id}/cancel")
     def cancel(task_id: int, who: Operator) -> dict[str, Any]:
         return view(store.cancel(task_id, who))
+
+    @app.get("/project")
+    def project(_: Operator) -> dict[str, Any]:
+        return store.project(config.project)
+
+    @app.post("/project/pause")
+    def pause_project(who: Operator) -> dict[str, Any]:
+        log.info("%s paused the project", who)
+        return store.set_project_paused(config.project, True)
+
+    @app.post("/project/resume")
+    def resume_project(who: Operator) -> dict[str, Any]:
+        log.info("%s resumed the project", who)
+        return store.set_project_paused(config.project, False)
+
+    @app.post("/project/halt")
+    def halt_project(who: Operator) -> dict[str, Any]:
+        engine.halt(who)
+        return store.project(config.project)
+
+    @app.get("/metrics")
+    def metrics(_: Operator) -> dict[str, Any]:
+        return engine.monitor.measures()
+
+    @app.get("/report")
+    def task_report(_: Operator) -> dict[str, Any]:
+        return report(store)
+
+    @app.get("/alerts")
+    def alerts(_: Operator, after: int | None = None) -> dict[str, Any]:
+        """Alerts raised and cleared after an ID, in order, and those that are open now."""
+        return {
+            "last_id": store.last_alert_id(),
+            "open": store.open_alerts(),
+            "entries": [] if after is None else store.alerts_after(after, AUDIT_PAGE),
+        }
+
+    @app.get("/audit")
+    def audit(
+        _: Operator,
+        after: int | None = None,
+        x_forgez_client: Annotated[str, Header()] = "",
+    ) -> dict[str, Any]:
+        """Entries after an ID, in order. Without ``after``, only where the trail ends now."""
+        if x_forgez_client == "discord" and after is not None:
+            engine.monitor.bridge_read(after)
+        return {
+            "last_id": store.last_audit_id(),
+            "entries": [] if after is None else store.audit_after(after, AUDIT_PAGE),
+        }
 
     return app
