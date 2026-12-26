@@ -52,6 +52,8 @@ omp:
     mode: bubblewrap               # Linux; needs the bubblewrap package
     read_only: []                  # where OMP and Bun live, if outside /usr
 
+# Who may use the API, Discord and the dashboard. The short form has full access. For less, write
+# name: {token_env: FORGEZ_TOKEN_NAME, access: read} or access: work. See dashboard/README.md.
 operators:
   rahul: FORGEZ_TOKEN_RAHUL
 

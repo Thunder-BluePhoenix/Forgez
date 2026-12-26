@@ -169,9 +169,12 @@ class Engine:
     def _run_name(attempt: Attempt) -> str:
         return f"{task_key(attempt['task_id'])}-{attempt['number']}"
 
+    def run_dir(self, attempt: Attempt) -> Path:
+        return self.config.data_dir / "runs" / self._run_name(attempt)
+
     def execute(self, task: Task, attempt: Attempt) -> None:
         name = self._run_name(attempt)
-        run_dir = self.config.data_dir / "runs" / name
+        run_dir = self.run_dir(attempt)
         workdir = self.config.data_dir / "work" / name
         try:
             with self._lease_kept(attempt) as lost:
@@ -525,7 +528,7 @@ class Engine:
 
     def _book_lost_run(self, attempt: Attempt) -> None:
         """Count what a run had cost when its controller died, so the task's cap still holds."""
-        run_dir = self.config.data_dir / "runs" / self._run_name(attempt)
+        run_dir = self.run_dir(attempt)
         shutil.rmtree(run_dir / "home", ignore_errors=True)
         if attempt["usage"] == "{}" and (used := spent(run_dir, attempt["model"])):
             self.store.record_usage(attempt, used.usage, used.cost_usd, used.summary)
