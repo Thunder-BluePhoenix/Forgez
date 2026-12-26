@@ -2,8 +2,8 @@
 
 ForgeZ is an automated software factory. This repository holds its controller, which takes an
 approved task through failing tests, an implementation, CI, bounded repairs and human review.
-Agents run in Oh My Pi (OMP) and code lives in Gitea. Discord is not connected yet; you drive the
-controller through its HTTP API.
+Agents run in Oh My Pi (OMP) and code lives in Gitea. You drive it from Discord or through its HTTP
+API.
 
 ## How a task moves
 
@@ -90,7 +90,67 @@ and they can read the model credential they run with. With a subscription that i
 only a key you can cap and revoke. On macOS there is no `bubblewrap`: set
 `mode: none` and `i_accept_no_isolation: true` only for trusted, disposable work.
 
-## Use
+## Discord
+
+The bridge in `discord_bridge/` is a separate process. It holds the bot token, passes commands to the
+controller's API, and posts each task's progress in a thread of its own. It cannot read chat
+messages, and nothing it does can merge a pull request.
+
+### Set up
+
+You need a Discord server that you manage and a text channel for ForgeZ, for example
+`#factory-control`.
+
+1. **Create the app** in the [Developer Portal](https://discord.com/developers/applications). On
+   **Installation**, set the install link to **None**. On **Bot**, turn **Public Bot** off, so only
+   you can add it. Leave the privileged intents off.
+2. **Get the token** with **Reset Token** on the **Bot** page. Discord shows it once. Put it in the
+   bridge's environment as `DISCORD_BOT_TOKEN`, never in Git or in chat.
+3. **Invite the bot** with this link, using the application ID from **General Information**:
+
+   ```
+   https://discord.com/oauth2/authorize?client_id=APPLICATION_ID&scope=bot+applications.commands&permissions=309237681152
+   ```
+
+   It asks for five permissions: View Channels, Send Messages, Attach Files, Create Public Threads
+   and Send Messages in Threads. If the channel is private, also add the bot to the channel.
+4. **Create a role** for the people who may give commands, and give it to yourself.
+5. **Copy the IDs.** Turn on **Developer Mode** in Discord's settings under **Advanced**. Then
+   right-click the server, the channel, the role and your own name, and choose **Copy ID**. Fill in
+   the `discord` section of `project.yaml`.
+6. **Start it** next to the running controller. It also needs the operator tokens of the people
+   listed under `discord.users`, but no Gitea or model credentials:
+
+   ```sh
+   pip install -e '.[discord]'
+   python -m discord_bridge --config project.yaml
+   ```
+
+   Then try `/forge_status` in the channel.
+
+### Commands
+
+| Command | Effect |
+| --- | --- |
+| `/forge_task` | Opens a form, saves a draft and opens its thread. |
+| `/forge_approve` | Approves the draft and queues it. The thread's **Approve** button does the same. |
+| `/forge_status` | Shows one task, or all open tasks. |
+| `/forge_pause`, `/forge_resume` | Stop or allow new runs, for a task or the `whole_project`. |
+| `/forge_cancel` | Ends the task and stops its agent. |
+| `/forge_retry` | Runs the agent again on a stopped task, with an optional note and extra budget. |
+| `/forge_recheck` | Reads CI again for a blocked task. |
+| `/forge_review` | Asks the reviewers in Gitea to review a commit that passed CI. |
+
+In a task's thread you can leave the task out. Elsewhere, name it, as in `task: FZ-001`.
+
+- **Who may use it.** Every command, button and form needs the right server and channel, the role,
+  and an entry in `discord.users`. That entry also decides whose name goes in the audit trail.
+- **Outages.** Updates wait while Discord or the bridge is down, and arrive in order afterwards. The
+  first start begins with new events and does not replay old ones.
+- **Backups.** The bridge keeps its place and its threads in `var/discord.db`. Back it up and restore
+  it together with `var/forgez.db`.
+
+## HTTP API
 
 ```sh
 api() { curl -sS -H "Authorization: Bearer $FORGEZ_TOKEN_RAHUL" -H 'Content-Type: application/json' "$@"; }
@@ -107,7 +167,10 @@ api localhost:8080/tasks/1            # state, attempts, cost and audit trail
 | `POST /tasks/{id}/pause`, `/resume` | Stop or allow new runs. A run in progress continues. |
 | `POST /tasks/{id}/cancel` | End the task and kill its agent. The pull request stays open. |
 | `POST /tasks/{id}/recheck` | Read CI again for a blocked task, after you reran or fixed it. |
-| `POST /tasks/{id}/retry` | Run the agent again. Takes `note`, `rewrite_tests` and `add_budget_usd`. |
+| `POST /tasks/{id}/request-review` | Ask the reviewers in Gitea to look at a commit that passed CI. |
+| `POST /project/pause`, `/resume` | The same as for a task, for every task. |
+| `GET /audit?after={id}` | Every task's audit entries after that one, in order. |
+| `POST /tasks/{id}/retry` | Run the agent again on a blocked or escalated task. Takes `note`, `rewrite_tests` and `add_budget_usd`. |
 
 If you push to a task's branch, the task stops. `recheck` or `retry` then accepts your commit,
 including any change you made to the tests.

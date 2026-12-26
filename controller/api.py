@@ -9,8 +9,10 @@ Webhook handlers only store the event. They never start work.
 import hashlib
 import hmac
 import json
+import logging
 from typing import Annotated, Any
 
+import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -20,7 +22,10 @@ from controller.config import Config
 from controller.engine import Engine
 from controller.store import Conflict, NotFound, Store, Task, task_key
 
+log = logging.getLogger("forgez.api")
+
 MAX_WEBHOOK_BYTES = 1_000_000
+AUDIT_PAGE = 100
 
 
 class Body(BaseModel):
@@ -147,15 +152,44 @@ def create_app(
         return view(engine.recheck(store.task(task_id), who))
 
     @app.post("/tasks/{task_id}/pause")
-    def pause(task_id: int, _: Operator) -> dict[str, Any]:
-        return view(store.set_paused(task_id, True))
+    def pause(task_id: int, who: Operator) -> dict[str, Any]:
+        return view(store.set_paused(task_id, True, who))
 
     @app.post("/tasks/{task_id}/resume")
-    def resume(task_id: int, _: Operator) -> dict[str, Any]:
-        return view(store.set_paused(task_id, False))
+    def resume(task_id: int, who: Operator) -> dict[str, Any]:
+        return view(store.set_paused(task_id, False, who))
+
+    @app.post("/tasks/{task_id}/request-review")
+    def request_review(task_id: int, who: Operator) -> dict[str, Any]:
+        try:
+            return view(engine.request_review(store.task(task_id), who))
+        except httpx.HTTPError as error:
+            raise HTTPException(502, f"Gitea did not accept the request: {error}") from error
 
     @app.post("/tasks/{task_id}/cancel")
     def cancel(task_id: int, who: Operator) -> dict[str, Any]:
         return view(store.cancel(task_id, who))
+
+    @app.get("/project")
+    def project(_: Operator) -> dict[str, Any]:
+        return store.project(config.project)
+
+    @app.post("/project/pause")
+    def pause_project(who: Operator) -> dict[str, Any]:
+        log.info("%s paused the project", who)
+        return store.set_project_paused(config.project, True)
+
+    @app.post("/project/resume")
+    def resume_project(who: Operator) -> dict[str, Any]:
+        log.info("%s resumed the project", who)
+        return store.set_project_paused(config.project, False)
+
+    @app.get("/audit")
+    def audit(_: Operator, after: int | None = None) -> dict[str, Any]:
+        """Entries after an ID, in order. Without ``after``, only where the trail ends now."""
+        return {
+            "last_id": store.last_audit_id(),
+            "entries": [] if after is None else store.audit_after(after, AUDIT_PAGE),
+        }
 
     return app

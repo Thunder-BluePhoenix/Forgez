@@ -212,10 +212,44 @@ def test_stale_revision_cannot_approve(factory: Factory) -> None:
 
 def test_paused_task_is_not_dispatched(factory: Factory) -> None:
     task_id = factory.submit(RED)
-    factory.store.set_paused(task_id, True)
+    factory.store.set_paused(task_id, True, "rahul")
     assert factory.tick()["state"] == "QUEUED"
-    factory.store.set_paused(task_id, False)
+    factory.store.set_paused(task_id, False, "rahul")
     assert factory.tick()["state"] == "RED_PENDING"
+
+
+def test_paused_project_dispatches_nothing(factory: Factory) -> None:
+    factory.submit(RED)
+    factory.store.set_project_paused("pilot", True)
+    factory.restart()
+    assert factory.tick()["state"] == "QUEUED"
+    factory.store.set_project_paused("pilot", False)
+    assert factory.tick()["state"] == "RED_PENDING"
+
+
+@pytest.mark.parametrize("state", ["RUNNING", "RED_PENDING"])
+def test_only_a_stopped_task_can_be_retried(factory: Factory, state: str) -> None:
+    factory.submit(RED)
+    if state == "RUNNING":
+        factory.store.acquire(1, 60, lambda kind: ("test_writer", "m"))
+    else:
+        factory.tick()
+    with pytest.raises(Conflict, match=state):
+        factory.engine.retry(factory.task, "rahul", "", False, 0)
+
+
+def test_review_is_requested_only_for_the_commit_that_passed(factory: Factory) -> None:
+    to_green(factory)
+    with pytest.raises(Conflict, match="passed CI"):
+        factory.engine.request_review(factory.task, "rahul")
+    factory.ci("success")
+    factory.gitea.lagging_head = "0" * 40
+    with pytest.raises(Conflict, match="newer commit"):
+        factory.engine.request_review(factory.task, "rahul")
+    factory.gitea.lagging_head = None
+    before = factory.task
+    assert factory.engine.request_review(before, "rahul") == before
+    assert factory.gitea.review_requests == [["rahul"]]
 
 
 def test_rewriting_tests_needs_a_person_and_moves_the_lock(factory: Factory) -> None:

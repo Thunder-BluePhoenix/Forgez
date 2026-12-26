@@ -114,6 +114,20 @@ class Gitea(Strict):
         return self
 
 
+class Discord(Strict):
+    """Settings for the Discord bridge. The controller itself does not use them."""
+
+    guild_id: int
+    # Commands work in this channel and its threads. Each task gets a thread here.
+    channel_id: int
+    # A person needs this role and an entry in ``users``.
+    role_id: int
+    # Discord user ID -> the name under ``operators`` they act as.
+    users: dict[int, str] = Field(min_length=1)
+    token_env: str = "DISCORD_BOT_TOKEN"
+    controller_url: str = "http://127.0.0.1:8080"
+
+
 class Config(Strict):
     project: str
     repo: str = Field(pattern=r"^[\w.-]+/[\w.-]+$")
@@ -134,6 +148,7 @@ class Config(Strict):
     omp: Omp = Omp()
     # API caller name -> environment variable holding that caller's token.
     operators: dict[str, str] = Field(min_length=1)
+    discord: Discord | None = None
 
     @model_validator(mode="after")
     def _references(self) -> Config:
@@ -142,6 +157,9 @@ class Config(Strict):
         for role in (self.roles.test_writer, self.roles.developer):
             if role not in self.models:
                 raise ValueError(f"role uses unknown model profile {role!r}")
+        for name in self.discord.users.values() if self.discord else ():
+            if name not in self.operators:
+                raise ValueError(f"discord.users names unknown operator {name!r}")
         return self
 
     @property
