@@ -157,7 +157,10 @@ class FakeDiscord:
             case ["POST", "channels", parent, "threads"]:
                 thread = self.add_thread(body["name"], int(parent))
                 return reply(thread, status=201)
-            case ["POST", "channels", target, "messages"] if int(target) in self.threads:
+            case ["POST", "channels", target, "messages"] if int(target) in {
+                CHANNEL,
+                *self.threads,
+            }:
                 return reply(self._store(int(target), body, files))
             case ["PATCH", "channels", target, "messages", message_id]:
                 self.edits.append({"channel": int(target), "message": int(message_id), **body})

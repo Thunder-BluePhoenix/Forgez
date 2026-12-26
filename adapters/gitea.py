@@ -119,6 +119,13 @@ class GiteaClient:
     def pull(self, number: int) -> dict[str, Any]:
         return self._get(f"/pulls/{number}")
 
+    def branch(self, name: str) -> dict[str, Any]:
+        return self._get(f"/branches/{name}")
+
+    def pulls(self) -> list[dict[str, Any]]:
+        """Every pull request, open or not, newest first."""
+        return self._pages("/pulls", state="all")
+
     def ensure_pull(self, branch: str, base: str, title: str, body: str) -> dict[str, Any]:
         """Open the pull request, or return the open one a crashed attempt already made."""
         for pull in self._pages("/pulls", state="open"):

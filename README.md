@@ -32,6 +32,8 @@ A task that needs a person stops in `BLOCKED` or `ESCALATED`.
   also rejects changes to CI config, `AGENTS.md` and your own `protected_paths`.
 - **QA before people.** See [Who does what](#who-does-what).
 - **Review loop.** A "request changes" review from a listed reviewer starts another round.
+- **Repairs that change nothing.** If two repairs in a row leave exactly the same failure in the CI
+  log, the task stops for a person before the repair limit.
 - **One repair per failure.** CI events are unique by run ID, run attempt and commit. An event only
   tells the controller to look; it decides from the status of the task's current commit.
 - **Cancelled is not broken.** Gitea reports a cancelled job as a failed commit status. The
@@ -84,6 +86,9 @@ pip install -e '.[dev]'
    runs.
 5. Start it with `python -m controller --config project.yaml`. It listens on `127.0.0.1:8080`, so
    put an HTTPS proxy in front of it if Gitea runs on another machine.
+
+To keep it running on a server, with restarts, alerts and backups, follow
+[the operating guide](infra/host/README.md).
 
 ### Models and sign-in
 
@@ -169,6 +174,7 @@ You need a Discord server that you manage and a text channel for ForgeZ, for exa
 | `/forge_approve` | Approves the draft and queues it. The thread's **Approve** button does the same. |
 | `/forge_status` | Shows one task, or all open tasks. |
 | `/forge_pause`, `/forge_resume` | Stop or allow new runs, for a task or the `whole_project`. |
+| `/forge_halt` | Emergency stop: ends every agent run now and starts no more. |
 | `/forge_cancel` | Ends the task and stops its agent. |
 | `/forge_retry` | Runs the agent again on a stopped task, with an optional note and extra budget. |
 | `/forge_recheck` | Reads CI again for a blocked task. |
@@ -180,8 +186,8 @@ In a task's thread you can leave the task out. Elsewhere, name it, as in `task: 
   and an entry in `discord.users`. That entry also decides whose name goes in the audit trail.
 - **Outages.** Updates wait while Discord or the bridge is down, and arrive in order afterwards. The
   first start begins with new events and does not replay old ones.
-- **Backups.** The bridge keeps its place and its threads in `var/discord.db`. Back it up and restore
-  it together with `var/forgez.db`.
+- **Alerts.** They go to the channel itself and mention the people in `discord.users`. The bridge also
+  says when the controller has not answered for five minutes.
 
 ## HTTP API
 
@@ -202,20 +208,26 @@ api localhost:8080/tasks/1            # state, attempts, cost and audit trail
 | `POST /tasks/{id}/recheck` | Read CI again for a blocked task, after you reran or fixed it. |
 | `POST /tasks/{id}/request-review` | Ask the reviewers in Gitea to look at a commit that passed CI. |
 | `POST /project/pause`, `/resume` | The same as for a task, for every task. |
+| `POST /project/halt` | Emergency stop: end every run now, and start none until `/project/resume`. |
+| `GET /metrics` | Queue, leases, CI age, machine, delivery and backup age, now. |
+| `GET /report` | Each task's duration, first-pass CI, repairs, review time, cost and tokens. |
+| `GET /alerts?after={id}` | Open alerts, and those raised and cleared after that one. |
+| `GET /healthz` | `200` while the engine moves, else `503`. Needs no token. |
 | `GET /audit?after={id}` | Every task's audit entries after that one, in order. |
 | `POST /tasks/{id}/retry` | Run the agent again on a blocked or escalated task. Takes `note`, `rewrite_tests` and `add_budget_usd`. |
 
 If you push to a task's branch, the task stops. `recheck` or `retry` then accepts your commit,
 including any change you made to the tests.
 
-State is in `var/forgez.db`, and each run's output is in `var/runs/`. Back up the database.
+State is in `var/forgez.db`, and each run's output is in `var/runs/`. To back up and restore the
+database, see [the operating guide](infra/host/README.md#back-up-and-restore).
 
 ## Known limits
 
 - QA's findings are a model's judgement. CI proves the tests, not that QA thought of every case.
 - The controller cannot tell *why* the first tests fail. Put environment setup in its own CI job and
   list it in `infra_checks`, and read the tests during review.
-- If the controller is killed during a run, that run's cost is not counted.
+- If the controller is killed during a run, only the model calls that had finished are counted.
 - One controller process serves one repository.
 
 ## Tests

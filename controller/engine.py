@@ -11,18 +11,24 @@ import json
 import logging
 import shutil
 import threading
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Executor
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from adapters.gitea import CheckResult, GiteaClient, Verdict
 from adapters.notify import Notifier
-from adapters.omp import AgentRunner, RunResult, RunSpec, Status
+from adapters.omp import AgentRunner, RunResult, RunSpec, Status, spent
 from controller import policy, reports
 from controller.config import QA_CHECK, Config
+from controller.evidence import failure_mark
+from controller.host import Host, measure, shortages
+from controller.monitor import Monitor
 from controller.prompts import build_prompt
+from controller.service import notify
 from controller.states import ROLES, Kind, Phase, State
 from controller.store import Attempt, Conflict, Handoff, LeaseLost, Store, Task, task_key
 from controller.workspace import Workspace
@@ -31,6 +37,8 @@ log = logging.getLogger("forgez.engine")
 
 RETRY_BASE_SECONDS = 30
 RECOVERY_RETRY_SECONDS = 30
+HOLD_SECONDS = 30
+TIDY_SECONDS = 3600
 AWAITING_CI = {State.RED_PENDING, State.CI_PENDING}
 LEAD_TOOLS = ("read", "grep", "glob")
 VERBS = {Kind.WRITE_TESTS: "add failing tests", Kind.QA: "add QA tests"}
@@ -43,6 +51,15 @@ def handoff(sender: str, recipient: str, request: str) -> Handoff:
 def _verdict(report: reports.Report) -> str:
     count = len(report.defects)
     return f"{count} problem{'s' if count > 1 else ''} found" if count else "no problem found"
+
+
+@dataclass
+class Trouble:
+    """Something that keeps failing."""
+
+    since: float
+    last: float
+    error: str
 
 
 class Engine:
@@ -65,8 +82,18 @@ class Engine:
         self.notifier = notifier
         self.executor = executor
         self.stopping = False
+        self.measure: Callable[[], Host] = lambda: measure(config.data_dir)
+        self.troubles: dict[str, Trouble] = {}
+        # Why no new agent starts, although a task and a worker are ready.
+        self.holds: dict[str, str] = {}
+        self._hold_until = 0.0
+        self._tidy_at = 0.0
+        self.beat = time.monotonic()
         store.add_project(config.project, config.repo, config.base_branch)
         store.expire_all_leases()
+        # Left behind by a controller that was killed. Nothing else uses this directory.
+        shutil.rmtree(config.data_dir / "work", ignore_errors=True)
+        self.monitor = Monitor(self)
 
     def tick(self) -> None:
         steps: tuple[Callable[[], None], ...] = (
@@ -75,12 +102,28 @@ class Engine:
             self.reconcile,
             self.dispatch,
             self.deliver,
+            self.tidy,
+            self.monitor.watch,
         )
         for step in steps:
+            self.alive()
             try:
                 step()
-            except Exception:
+            except Exception as error:
                 log.exception("%s failed; it runs again on the next tick", step.__name__)
+                self._failed(step.__name__, error)
+            else:
+                self.troubles.pop(step.__name__, None)
+
+    def alive(self) -> None:
+        """Called between pieces of work. If this stops, the service manager restarts us."""
+        self.beat = time.monotonic()
+        notify("WATCHDOG=1")
+
+    def _failed(self, what: str, error: Exception) -> None:
+        now, text = self.store.clock(), f"{type(error).__name__}: {error}"[:300]
+        trouble = self.troubles.setdefault(what, Trouble(now, now, text))
+        trouble.last, trouble.error = now, text
 
     # Dispatch and execution
 
@@ -90,6 +133,12 @@ class Engine:
 
     def dispatch(self) -> None:
         while not self.stopping:
+            if (
+                not self.store.ready()
+                or len(self.store.live_attempts()) >= self.limits.concurrent_writers
+                or self._held_back()
+            ):
+                return
             leased = self.store.acquire(
                 self.limits.concurrent_writers, self.limits.lease_seconds, self._role
             )
@@ -97,8 +146,31 @@ class Engine:
                 return
             self.executor.submit(self.execute, *leased)
 
+    def _held_back(self) -> bool:
+        """An agent on a full machine, or with Gitea away, would only waste a run."""
+        now = self.store.clock()
+        if self.holds and now < self._hold_until:
+            return True
+        self._hold_until = now + HOLD_SECONDS
+        holds = shortages(self.measure(), self.config.alerts)
+        try:
+            self.gitea.branch(self.config.base_branch)
+        except Exception as error:
+            holds["gitea"] = f"Gitea does not answer: {error}"
+            self._failed("gitea", error)
+        else:
+            self.troubles.pop("gitea", None)
+        if holds and holds.keys() != self.holds.keys():
+            log.warning("no new agent runs: %s", "; ".join(holds.values()))
+        self.holds = holds
+        return bool(holds)
+
+    @staticmethod
+    def _run_name(attempt: Attempt) -> str:
+        return f"{task_key(attempt['task_id'])}-{attempt['number']}"
+
     def execute(self, task: Task, attempt: Attempt) -> None:
-        name = f"{task_key(task['id'])}-{attempt['number']}"
+        name = self._run_name(attempt)
         run_dir = self.config.data_dir / "runs" / name
         workdir = self.config.data_dir / "work" / name
         try:
@@ -444,11 +516,19 @@ class Engine:
             task = self.store.task(attempt["task_id"])
             # Hold the lease while looking, so an outage does not hammer Gitea.
             self.store.heartbeat(attempt, RECOVERY_RETRY_SECONDS)
+            self._book_lost_run(attempt)
             head = attempt["head_sha"]
             if head and self.workspace.remote_head(task["branch"]) == head:
                 self._published(task, attempt, head)
             else:
                 self._try_again(task, attempt, "lost", "the worker stopped before publishing")
+
+    def _book_lost_run(self, attempt: Attempt) -> None:
+        """Count what a run had cost when its controller died, so the task's cap still holds."""
+        run_dir = self.config.data_dir / "runs" / self._run_name(attempt)
+        shutil.rmtree(run_dir / "home", ignore_errors=True)
+        if attempt["usage"] == "{}" and (used := spent(run_dir, attempt["model"])):
+            self.store.record_usage(attempt, used.usage, used.cost_usd, used.summary)
 
     # Events
 
@@ -467,6 +547,8 @@ class Engine:
 
     def reconcile(self) -> None:
         for task in self.store.due_for_check():
+            self.alive()
+            name = f"check of {task_key(task['id'])}"
             self.store.schedule_check(
                 task["id"], self.store.clock() + self.limits.reconcile_seconds
             )
@@ -474,8 +556,11 @@ class Engine:
                 self._reconcile(task)
             except Conflict as error:
                 log.info("%s", error)
-            except Exception:
+            except Exception as error:
                 log.exception("could not check %s", task_key(task["id"]))
+                self._failed(name, error)
+                continue
+            self.troubles.pop(name, None)
 
     def _reconcile(self, task: Task) -> None:
         pull = self.gitea.pull(task["pr_number"])
@@ -543,27 +628,44 @@ class Engine:
                 feedback="",
                 rejection="",
             )
-        elif task["repair_attempts"] >= self.limits.repair_attempts:
-            self.store.move(
-                task,
-                State.FIX_REQUIRED,
-                State.ESCALATED,
-                reason=f"{result.detail}; all {self.limits.repair_attempts} repairs are used",
-                handoff=handoff("ci", "person", "decide whether to continue"),
-                next_kind=Kind.REPAIR,
-                feedback=self.gitea.logs(result.job_ids),
-            )
+        else:
+            self._ci_failed(task, result.detail, self.gitea.logs(result.job_ids))
+
+    def _ci_failed(self, task: Task, detail: str, evidence: str) -> None:
+        """Start one more repair, unless the limit is reached or repairs change nothing."""
+        used, mark = task["repair_attempts"], failure_mark(evidence)
+        same = task["same_failures"] + 1 if mark and mark == task["failure_mark"] else 0
+        same = min(same, used)  # a retry or a review starts the count again
+        updates: dict[str, Any] = {
+            "feedback": evidence,
+            "failure_mark": mark,
+            "same_failures": same,
+        }
+        if used >= self.limits.repair_attempts:
+            stop = f"all {self.limits.repair_attempts} repairs are used"
+        elif same >= self.limits.repeated_failures:
+            stop = f"{same} repairs in a row left the same failure"
         else:
             self.store.move(
                 task,
                 State.FIX_REQUIRED,
                 State.QUEUED,
-                reason=result.detail,
+                reason=detail,
                 handoff=handoff("ci", "developer", "fix the failure"),
                 next_kind=Kind.REPAIR,
-                feedback=self.gitea.logs(result.job_ids),
-                repair_attempts=task["repair_attempts"] + 1,
+                repair_attempts=used + 1,
+                **updates,
             )
+            return
+        self.store.move(
+            task,
+            State.FIX_REQUIRED,
+            State.ESCALATED,
+            reason=f"{detail}; {stop}",
+            handoff=handoff("ci", "person", "decide whether to continue"),
+            next_kind=Kind.REPAIR,
+            **updates,
+        )
 
     def _qa_result(self, task: Task, result: CheckResult) -> None:
         """QA has reported on this commit and CI has run it, with QA's tests in it."""
@@ -749,7 +851,12 @@ class Engine:
             updates["next_kind"] = Kind.QA  # the report was about another commit
         return updates
 
-    # Outbox
+    def halt(self, actor: str) -> None:
+        """Emergency stop: end every agent run now, and start none until a person resumes."""
+        stopped = self.store.halt(self.config.project, actor, f"emergency stop by {actor}")
+        log.warning("emergency stop by %s; %s runs ended", actor, len(stopped))
+
+    # Outbox and old files
 
     def deliver(self) -> None:
         for message in self.store.due_messages():
@@ -760,3 +867,16 @@ class Engine:
                 self.store.mark_unsent(message["id"])
             else:
                 self.store.mark_sent(message["id"])
+
+    def tidy(self) -> None:
+        """Delete old agent output. During an emergency stop it stays, as evidence."""
+        now = self.store.clock()
+        if now < self._tidy_at or self.store.project(self.config.project)["halted"]:
+            return
+        self._tidy_at = now + TIDY_SECONDS
+        runs = self.config.data_dir / "runs"
+        in_use = {self._run_name(attempt) for attempt in self.store.live_attempts()}
+        for run in runs.iterdir() if runs.exists() else ():
+            old = now - run.stat().st_mtime > self.limits.keep_run_days * 86400
+            if old and run.name not in in_use:
+                shutil.rmtree(run)

@@ -41,6 +41,12 @@ ROLE_NAMES = {
 }
 
 
+SILENT = (
+    "**Alert:** the controller has not answered for 5 minutes. No task moves until it runs again."
+    " On its machine, look at `systemctl status forgez-controller`."
+)
+
+
 def safe(text: str, limit: int = 600) -> str:
     text = text.strip()
     if len(text) > limit:
@@ -114,6 +120,11 @@ def update(entries: list[Entry], task: Task) -> str:
     return fit("\n".join(lines))
 
 
+def alert(entry: Entry) -> str:
+    kind = "Alert" if entry["kind"] == "raised" else "Cleared"
+    return f"**{kind}:** {safe(entry['message'])}"
+
+
 def status(task: Task, project_paused: bool) -> str:
     lines = [f"**{task['key']}: {safe(task['title'])}**", f"State: `{task['state']}`"]
     if task["paused"]:
@@ -142,6 +153,8 @@ def status(task: Task, project_paused: bool) -> str:
 
 def overview(tasks: list[Task], project: dict[str, Any], thread: dict[int, int | None]) -> str:
     lines = [f"**{safe(project['id'])}** is {'paused' if project['paused'] else 'running'}."]
+    if project["halted"]:
+        lines.append(f"No agent runs: {safe(project['halted'])}.")
     active = [task for task in tasks if task["state"] not in TERMINAL]
     if not active:
         lines.append("No open tasks. Start one with `/forge_task`.")

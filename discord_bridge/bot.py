@@ -10,6 +10,7 @@ import asyncio
 import io
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -18,6 +19,7 @@ import httpx
 from discord import app_commands
 
 from controller.config import Config
+from controller.service import notify
 from controller.states import State
 from controller.store import DRAFT_CREATED
 from discord_bridge import text
@@ -28,6 +30,8 @@ log = logging.getLogger("forgez.discord")
 
 POLL_SECONDS = 2.0
 MAX_POLL_SECONDS = 60.0
+BEAT_SECONDS = 60.0
+SILENT_SECONDS = 300.0
 QUIET = discord.AllowedMentions.none()
 
 Interaction = discord.Interaction[discord.Client]
@@ -46,6 +50,9 @@ class Bridge(discord.Client):
         self.tree = app_commands.CommandTree(self)
         self._opening = asyncio.Lock()
         self._feed: asyncio.Task[None] | None = None
+        self._beat: asyncio.Task[None] | None = None
+        self._silent_since: float | None = None
+        self._told_silent = False
 
     async def setup_hook(self) -> None:
         guild = discord.Object(id=self.settings.guild_id)
@@ -53,6 +60,8 @@ class Bridge(discord.Client):
         self.add_dynamic_items(ApproveButton)
         await self.tree.sync(guild=guild)
         self._feed = asyncio.create_task(self._follow())
+        self._beat = asyncio.create_task(self._tell_service_manager())
+        notify("READY=1")
 
     async def on_ready(self) -> None:
         log.info("connected to Discord as %s", self.user)
@@ -67,9 +76,16 @@ class Bridge(discord.Client):
                 log.error("missing permission in #%s: %s", channel.name, name)
 
     async def close(self) -> None:
-        if self._feed:
-            self._feed.cancel()
+        for task in (self._feed, self._beat):
+            if task:
+                task.cancel()
         await super().close()
+
+    @staticmethod
+    async def _tell_service_manager() -> None:
+        while True:
+            notify("WATCHDOG=1")
+            await asyncio.sleep(BEAT_SECONDS)
 
     # Who may do what
 
@@ -199,6 +215,51 @@ class Bridge(discord.Client):
 
     async def poll(self) -> None:
         """Post everything that happened since the last look, in order."""
+        try:
+            await self._poll_alerts()
+            await self._poll_tasks()
+        except (httpx.HTTPError, Refused):
+            await self._controller_silent()
+            raise
+        await self._controller_back()
+
+    async def _say(self, message: str, call: bool = False, **options: Any) -> None:
+        """Write in the main channel, for something that belongs to no task."""
+        await self.get_partial_messageable(self.settings.channel_id).send(
+            text.fit(f"{self._people} {message}" if call else message),
+            allowed_mentions=discord.AllowedMentions(users=True, everyone=False, roles=False),
+            suppress_embeds=True,
+            **options,
+        )
+
+    async def _controller_silent(self) -> None:
+        """A controller that is down cannot report that itself."""
+        now = time.monotonic()
+        self._silent_since = self._silent_since or now
+        if not self._told_silent and now - self._silent_since >= SILENT_SECONDS:
+            await self._say(text.SILENT, call=True)
+            self._told_silent = True
+
+    async def _controller_back(self) -> None:
+        if self._told_silent:
+            await self._say("**Cleared:** the controller answers again.")
+        self._silent_since, self._told_silent = None, False
+
+    async def _poll_alerts(self) -> None:
+        place = self.links.alert_place
+        page = await self.controller.get("/alerts", after=place or 0)
+        waiting = {alert["id"] for alert in page["open"]}
+        # On a first start, or with a restored database, begin with what is wrong now.
+        anew = place is None or page["last_id"] < place
+        for alert in page["open"] if anew else page["entries"]:
+            await self._say(
+                text.alert(alert), call=alert["id"] in waiting, nonce=f"forgez-alert-{alert['id']}"
+            )
+            self.links.alert_place = alert["id"]
+        if anew:
+            self.links.alert_place = page["last_id"]
+
+    async def _poll_tasks(self) -> None:
         while True:
             place = self.links.place
             if place is None:
@@ -386,6 +447,22 @@ def add_commands(bridge: Bridge, guild: discord.Object) -> None:
         "forge_pause", "Stop new agent runs; a run in progress continues", "pause", "paused"
     )
     pause_action("forge_resume", "Allow agent runs again", "resume", "resumed")
+
+    @tree.command(
+        name="forge_halt",
+        description="Emergency stop: end every agent run now and start no more",
+        guild=guild,
+    )
+    async def forge_halt(interaction: Interaction) -> None:
+        async def work(who: str) -> str:
+            await controller.post(who, "/project/halt")
+            return (
+                f"**{text.safe(who)}** made an emergency stop. Every agent run ends now."
+                " `/forge_resume` with `whole_project` allows new runs, and `/forge_retry`"
+                " continues a stopped task."
+            )
+
+        await bridge.answer(interaction, work, public=True)
 
     @tree.command(name="forge_task", description="Write a new task as a draft", guild=guild)
     async def forge_task(interaction: Interaction) -> None:

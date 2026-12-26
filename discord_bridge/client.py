@@ -27,7 +27,7 @@ class Controller:
         await self._http.aclose()
 
     async def _call(self, who: str, method: str, path: str, **kwargs: Any) -> Any:
-        headers = {"Authorization": f"Bearer {self._tokens[who]}"}
+        headers = {"Authorization": f"Bearer {self._tokens[who]}", "X-Forgez-Client": "discord"}
         response = await self._http.request(method, path, headers=headers, **kwargs)
         if response.is_client_error or response.status_code == 502:
             raise Refused(self._detail(response))
