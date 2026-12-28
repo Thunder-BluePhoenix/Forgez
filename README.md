@@ -68,6 +68,29 @@ only the controller starts the next run. Each handoff is in the audit trail and 
 
 ## Set up
 
+### One command
+
+On an Ubuntu 26.04 server with 25 GB of free disk and 8 GB of memory or more:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Thunder-BluePhoenix/Forgez/main/install.sh | sudo bash
+```
+
+It asks for your name, your model keys or ChatGPT sign-in, and Discord if you want it. Then it installs
+and starts everything on this machine: Gitea with a protected pilot repository, the test runner and
+its Frappe Bench image, OMP, the controller, the web dashboard and daily backups. The first time takes
+10 to 30 minutes.
+
+| Command | Effect |
+| --- | --- |
+| `sudo forgez setup` | Finishes a setup that stopped, or adds a key, a sign-in or Discord |
+| `sudo forgez check` | Shows what works, what does not and what to do next |
+| `sudo forgez update` | Makes a backup, then gets and starts the newest ForgeZ |
+
+See [what it sets up](infra/host/README.md#one-command) and its limits.
+
+### By hand
+
 You need Python 3.13, Git, OMP, a Gitea server with Actions and, on Linux, `bubblewrap`.
 
 ```sh

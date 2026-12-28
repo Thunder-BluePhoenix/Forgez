@@ -8,9 +8,36 @@ up the databases every day. They need Linux with systemd 254 or newer and Python
 | `forgez-controller.service` | The controller and its agents |
 | `forgez-discord.service` | The Discord bridge |
 | `forgez-dashboard.service` | The web dashboard |
+| `forgez-runner.service` | The CI runner, if the one command set up this machine |
 | `forgez-backup.service`, `.timer` | A daily backup of both databases |
 
-## Set up
+## One command
+
+`install.sh` in the root of this repository does all the steps on this page, and installs Gitea and
+its runner too. It is for a new machine: it stops if `/etc/forgez/project.yaml` was made by hand.
+
+| What | Where |
+| --- | --- |
+| Your Gitea password and dashboard token | `/etc/forgez/sign-in.txt`, only for root |
+| Settings and secrets | `/etc/forgez/` |
+| Gitea, in the container `forgez-gitea` | `/var/lib/forgez-gitea/` |
+| The output of each setup command | `/var/log/forgez-setup.log` |
+
+- **Run it again at any time.** It keeps your edits to `project.yaml`, your secrets and your data, and
+  does only what is missing. It restarts the services, which puts a running task back in the queue.
+- **Only this machine can open it.** The dashboard is on `127.0.0.1:3000` and Gitea on Docker's own
+  address, port 3001. From another computer, open an SSH tunnel with
+  `ssh -L 3000:127.0.0.1:3000 -L 3001:GITEA_ADDRESS:3001 SERVER`, or see
+  [Web dashboard](#web-dashboard) for a proxy.
+- **CI shares the machine.** Jobs run code that agents wrote, in containers without extra rights.
+  They can reach the network and Gitea's sign-in page, but not the controller. Use a machine that
+  holds nothing else of value. For a stronger wall, put the runner on
+  [a machine of its own](../bench/README.md#set-up).
+- **Gitea is not in the daily backup.** Back up `/var/lib/forgez-gitea` as well.
+- **Without a terminal**, `--no-questions` takes `FORGEZ_OWNER`, `ANTHROPIC_API_KEY` and
+  `OPENAI_API_KEY` from the environment: `curl ... | sudo -E bash -s -- --no-questions`.
+
+## Set up by hand
 
 ForgeZ also needs Git and `bubblewrap`. Run these as root, from a clone of this repository.
 

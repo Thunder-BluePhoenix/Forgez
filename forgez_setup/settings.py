@@ -243,9 +243,11 @@ def change_project(text: str, url: str, answers: Answers) -> str:
             "  controller_url: http://127.0.0.1:8080\n"
         )
         if re.search(r"^discord:", text, re.MULTILINE):
-            text = _swap(r"^discord:.*\n(?:[ #].*\n|\n(?= ))*", block, text)
+            text = _swap(r"^discord:.*\n(?: .*\n)*", block, text)
         else:
-            text = _swap(r"^# Uncomment to use the Discord bridge.*\n(?:#.*\n)*", block, text)
+            text = _swap(
+                r"^# Uncomment to use the Discord bridge.*\n# discord:\n(?:#   .*\n)*", block, text
+            )
     return text
 
 

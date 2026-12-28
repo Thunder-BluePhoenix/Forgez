@@ -9,7 +9,7 @@ controller, which owns every task and decides what each person may do.
 
 ## Try it with sample tasks
 
-You need Node 22 or newer and the Python setup from the [main README](../README.md#set-up).
+You need Node 22 or newer and the Python setup from the [main README](../README.md#by-hand).
 
 ```sh
 python -m tests.demo --port 8080 &          # from the repository's root
