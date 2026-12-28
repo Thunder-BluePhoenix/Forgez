@@ -287,3 +287,17 @@ def test_audit_is_kept_per_attempt(factory: Factory) -> None:
     assert [a["kind"] for a in attempts] == ["plan", "write_tests", "implement"]
     assert json.loads(attempts[1]["usage"]) == {}
     assert factory.task["cost_usd"] == pytest.approx(0.2)
+
+
+def test_any_test_check_can_prove_the_red_step(factory: Factory) -> None:
+    """A task may only be testable in a migration or a browser, so its suite passes."""
+    migration = "Bench / migration (pull_request)"
+    factory.config.required_checks.append(migration)
+    factory.config.test_checks.append(migration)
+    factory.submit(RED, GREEN)
+    factory.tick()
+    factory.setup_ok()
+    assert factory.ci("success")["state"] == "RED_PENDING"  # the other check is not done
+    task = factory.ci("failure", migration)
+    assert (task["state"], task["phase"]) == ("CI_PENDING", "green")
+    assert task["repair_attempts"] == 0

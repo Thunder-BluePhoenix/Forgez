@@ -31,6 +31,7 @@ def missing(module: str) -> str:
         (1, GOOD + BAD + ERROR, "", report.TESTS_FAILED, "2 failures in 3 tests"),
         (0, BAD, "", report.TESTS_FAILED, "1 failures in 1 tests"),
         (0, "", "", report.TESTS_FAILED, "no test was executed"),
+        (5, "", "", report.TESTS_FAILED, "no test was executed"),
         (0, SKIPPED, "", report.TESTS_FAILED, "no test was executed"),
         (0, GOOD[:-20], "", report.TESTS_FAILED, "incomplete result file"),
         (1, GOOD, "", report.TESTS_FAILED, "exited with 1"),
@@ -47,6 +48,14 @@ def test_judge(status: int, junit: str, log: str, exit_code: int, reason: str) -
     outcome, _ = report.judge("pilot", status, junit, log)
     assert outcome.exit_code == exit_code
     assert reason in outcome.reason
+
+
+def test_migration_tests_are_optional_but_count_when_there() -> None:
+    none, _ = report.judge_migration("pilot", 0, 0, "", "")
+    empty, _ = report.judge_migration("pilot", 1, 0, "", "")
+    failed, _ = report.judge_migration("pilot", 1, 1, BAD, "")
+    codes = [outcome.exit_code for outcome in (none, empty, failed)]
+    assert codes == [report.PASSED, report.TESTS_FAILED, report.TESTS_FAILED]
 
 
 def test_counts_and_names() -> None:

@@ -66,6 +66,9 @@ def judge(app: str, exit_status: int, junit: str, log: str) -> tuple[Outcome, Re
         return Outcome(TESTS_FAILED, reason), results
     if exit_status in (124, 137):  # timeout, or killed after ignoring it
         return Outcome(TESTS_FAILED, "the tests ran out of time"), results
+    # When there are no tests, Frappe exits with 0 and pytest with 5.
+    if exit_status == 5 and results.total == 0:
+        return Outcome(TESTS_FAILED, "no test was executed"), results
     if exit_status != 0:
         missing = MISSING_MODULE.findall(log)
         if results.total == 0 and missing:
@@ -76,9 +79,17 @@ def judge(app: str, exit_status: int, junit: str, log: str) -> tuple[Outcome, Re
             return Outcome(SETUP_FAILED, f"the image has no Python module {name}"), results
         return Outcome(TESTS_FAILED, f"the test command exited with {exit_status}"), results
     if results.executed == 0:
-        # Frappe exits with 0 here.
         return Outcome(TESTS_FAILED, "no test was executed"), results
     return Outcome(PASSED, f"{results.executed} passed"), results
+
+
+def judge_migration(
+    app: str, tests: int, exit_status: int, junit: str, log: str
+) -> tuple[Outcome, Results]:
+    """The migration itself already worked. Tests of its data are optional, but not empty."""
+    if tests:
+        return judge(app, exit_status, junit, log)
+    return Outcome(PASSED, "migrated twice; no new migration_tests check the data"), Results()
 
 
 def main() -> int:
@@ -89,11 +100,17 @@ def main() -> int:
     parser.add_argument("--exit-status", type=int, required=True)
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--image-versions", type=Path, required=True)
+    parser.add_argument("--migrated-from", help="the commit a migration started from")
+    parser.add_argument("--tests", type=int, default=0, help="how many files test the migration")
     args = parser.parse_args()
 
     junit = (args.directory / "junit.xml").read_bytes()
     log = (args.directory / "tests.log").read_text(errors="replace")
-    outcome, results = judge(args.app, args.exit_status, junit.decode(errors="replace"), log)
+    evidence = (args.exit_status, junit.decode(errors="replace"), log)
+    if args.migrated_from:
+        outcome, results = judge_migration(args.app, args.tests, *evidence)
+    else:
+        outcome, results = judge(args.app, *evidence)
     report: dict[str, Any] = {
         "result": {PASSED: "passed", TESTS_FAILED: "failed", SETUP_FAILED: "setup failed"}[
             outcome.exit_code
@@ -120,6 +137,11 @@ def main() -> int:
         ],
         "versions": json.loads(args.image_versions.read_text()),
     }
+    if args.migrated_from:
+        report["migration"] = {
+            "from": args.migrated_from,
+            "patches": (args.directory / "patches.txt").read_text().splitlines(),
+        }
     text = json.dumps(report, indent=2)
     (args.directory / "report.json").write_text(text + "\n")
     print(text)

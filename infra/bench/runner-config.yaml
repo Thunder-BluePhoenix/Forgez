@@ -1,7 +1,7 @@
 # Gitea Runner settings for the forge-bench label. Run this runner on its own
 # Linux machine, with nothing on it that a job must not reach.
 runner:
-  capacity: 1                      # one Bench needs about 2 GB of memory
+  capacity: 1                      # one Bench needs up to 4 GB of memory
   timeout: 45m
   node_download: false             # the image has the Node.js that actions need
   labels:

@@ -6,9 +6,12 @@ it.
 
 | File | Purpose |
 | --- | --- |
-| `Containerfile` | Ubuntu 26.04, Frappe v16.68.0 pinned by commit, Python 3.14, Node.js 24, MariaDB 11.8 |
+| `Containerfile` | Ubuntu 26.04, Frappe v16.68.0 pinned by commit, Python 3.14, Node.js 24, MariaDB 11.8, Chromium, and ERPNext v16.64.1 if you ask for it |
 | `constraints.txt` | Exact versions of the Python packages in the Bench |
-| `ci/run_bench_tests.sh` | Tests one commit; installed at `/opt/forgez/ci/` |
+| `browser-requirements.txt` | Exact versions of the packages that run browser tests |
+| `ci/run_bench_tests.sh` | Runs the app's test suite; installed at `/opt/forgez/ci/` like the rest |
+| `ci/run_migration_tests.sh` | Migrates a site from the old version of the app to the commit |
+| `ci/run_browser_tests.sh` | Runs the app's browser tests against a running site |
 | `ci/report.py` | Decides the result and writes the report |
 | `runner-config.yaml` | Settings for the Gitea Runner that serves the `forge-bench` label |
 
@@ -16,10 +19,18 @@ it.
 
 Use a Linux machine that holds nothing a job must not reach, with Docker and Gitea Runner.
 
-1. Build the image. It takes a few minutes and about 5 GB.
+1. Build the image. It takes a few minutes and about 7 GB.
 
    ```sh
    docker build -t forge-bench:v16.68.0 -f infra/bench/Containerfile infra/bench
+   ```
+
+   For an app that needs ERPNext, build the image that includes it (about 1.5 GB more), and see
+   [Apps on ERPNext](#apps-on-erpnext):
+
+   ```sh
+   docker build --build-arg APPS=erpnext -t forge-bench-erpnext:v16.64.1 \
+     -f infra/bench/Containerfile infra/bench
    ```
 
 2. Check it. This runs the real script in real containers, including runs that must fail.
@@ -27,6 +38,8 @@ Use a Linux machine that holds nothing a job must not reach, with Docker and Git
    ```sh
    FORGE_BENCH_IMAGE=forge-bench:v16.68.0 pytest -n 2 tests/bench
    ```
+
+   Add `FORGE_BENCH_ERPNEXT_IMAGE=forge-bench-erpnext:v16.64.1` to check that image too.
 
 3. Register the runner and start it:
 
@@ -37,21 +50,65 @@ Use a Linux machine that holds nothing a job must not reach, with Docker and Git
    ```
 
 4. Copy `templates/forge-pilot/` into the pilot repository, including its hidden files, and push it
-   to `main`. For another app, change `FORGEZ_APP` in `.gitea/workflows/bench.yml`.
-5. In Gitea, make both checks required on `main`.
+   to `main`. For another app, change `FORGEZ_APP` in `.gitea/workflows/bench.yml`, and write
+   `browser_tests/` for it.
+5. In Gitea, make all four checks required on `main`.
 
-`project.yaml` already has the two check names.
+`project.yaml` already has the four check names. To leave a gate out, delete its job from the
+workflow, its name from the job `bench-environment`, and its check from `project.yaml` and Gitea.
+
+## The gates
+
+Each gate is a job of its own, with its own container and site. One that fails does not hide another.
+
+| Check | Fails when |
+| --- | --- |
+| `bench-test` | the app does not install, a test fails, or there are no tests |
+| `migration-test` | a site with the old version cannot migrate to the commit, twice, or its data is wrong afterwards |
+| `browser-test` | a browser test fails, a page has a JavaScript error or a server error, or there are no browser tests |
+| `bench-environment` | one of the others could not judge the commit |
+
+**Migration.** The old version is the commit the branch started from. The script installs it, checks
+out the new commit and runs `bench migrate`. It then migrates again, because each deployment repeats
+the `after_migrate` hooks. The report lists the patches that ran.
+
+To check data, add `migration_tests/test_*.py` at the top of the repository:
+
+```python
+import unittest
+
+import frappe
+
+
+def before_migrate():  # runs on the old version
+    frappe.get_doc({"doctype": "Forge Ledger", "title": "  Acme   Ltd "}).insert()
+
+
+class TestCleanTitle(unittest.TestCase):  # runs after the migration
+    def test_old_ledgers_get_a_clean_title(self):
+        self.assertEqual(frappe.get_all("Forge Ledger", pluck="clean_title"), ["Acme Ltd"])
+```
+
+The file is loaded on both versions, so import new code inside the tests, not at the top. Only files
+that the branch adds or changes run. The others belong to migrations that were tested when they were
+merged.
+
+**Browser.** Put tests in `browser_tests/test_*.py` at the top of the repository. They use
+[Playwright for Python](https://playwright.dev/python/docs/test-runners) with headless Chromium. The
+fixture `page` is a visitor, and `desk` is signed in as Administrator. Background jobs and realtime
+messages work. The browser cannot reach any address except the site.
 
 ## What a job does
 
 1. **Provision:** start MariaDB and Redis, and refuse a Bench that was already used.
 2. **Prepare:** create a site with random passwords, tests on, email muted and the scheduler paused.
    Then delete the database administrator that created it.
-3. **Install:** clone the exact commit and install the app, without network access to packages.
-4. **Execute:** run the app's tests as a user that cannot see the job's variables.
+3. **Install:** clone the exact commit, install the apps it requires, complete the setup wizard with
+   synthetic answers, and install the app. Packages must already be in the image.
+4. **Execute:** run the gate's tests as a user that cannot see the job's variables.
 5. **Report:** print the commit, run ID, test counts, versions and result file hash.
 
-| Exit | Meaning | `bench-test` | `bench-environment` | Controller |
+| Exit | Meaning | The gate | `bench-environment` | Controller |
 | --- | --- | --- | --- | --- |
 | 0 | The tests passed | passes | passes | goes on to review |
 | 1 | The commit failed | fails | passes | red step accepted, or a repair starts |
@@ -68,18 +125,30 @@ another package, it is exit 2, because only a person can add packages to the ima
 
 - **Python packages:** add an install line to the `Containerfile`, and the exact versions to
   `constraints.txt`. A package that the app declares but the image lacks gives exit 2.
-- **ERPNext or another app:** not included. Add it to the `Containerfile` at a pinned commit when a
-  feature needs it. The job script then also needs to install it on the site.
+- **Another app:** add a stage like the one for ERPNext to the `Containerfile`, at a pinned commit.
 - **Test data:** create it in the tests, or in a function named in the app's `before_tests` hook. Use
   synthetic data with fixed names only.
 
+## Apps on ERPNext
+
+1. Add `required_apps = ["erpnext"]` to the app's `hooks.py`. The job installs ERPNext on the site
+   only for apps that ask for it. An image without it gives exit 2.
+2. Use the ERPNext image for the runner: change the image in the label and in `FORGEZ_IMAGE` in
+   `runner-config.yaml`. If other projects use the plain image, give this runner another label, such
+   as `forge-bench-erpnext`, and use it for `runs-on` in the app's workflow.
+
+The site has one company, "Forge Test Company" (FTC, USD, standard chart of accounts), and no
+customers, items or transactions. Use the ERPNext major release that your real site uses. The build
+stops if it is not the major release of Frappe.
+
 ## Update the versions
 
-Change the pinned values at the top of the `Containerfile`, empty `constraints.txt` and build. Then
-save the new versions, build again and run the tests:
+Change the pinned values in the `Containerfile`, empty `constraints.txt` and build the image with
+ERPNext. The browser's folder name and image must fit the `playwright` version in
+`browser-requirements.txt`. Then save the new versions, build again and run the tests:
 
 ```sh
-docker run --rm IMAGE uv pip freeze --python /home/frappe/bench/env/bin/python | grep == > infra/bench/constraints.txt
+docker run --rm ERPNEXT_IMAGE uv pip freeze --python /home/frappe/bench/env/bin/python | grep == > infra/bench/constraints.txt
 ```
 
 ## Limits
@@ -89,4 +158,7 @@ docker run --rm IMAGE uv pip freeze --python /home/frappe/bench/env/bin/python |
   production systems for this machine in your firewall.
 - The tests run in the same process as the code under test. Code written to deceive could forge a
   passing result, so a person still has to read the change.
-- Browser tests and migration tests are not included.
+- An app that needs its own npm packages must have them in the image, like Python packages.
+- The migration starts from the commit before the branch, on a small new site. It does not show how long a large
+  site takes, or whether an older release can migrate.
+- Browser tests run in Chromium only. A failed one leaves no screenshot.

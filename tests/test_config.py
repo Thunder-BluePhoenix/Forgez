@@ -15,7 +15,7 @@ def test_shipped_example_is_valid() -> None:
 @pytest.mark.parametrize(
     "change",
     [
-        {"test_check": "not required"},
+        {"test_checks": ["not required"]},
         {"required_checks": []},
         {"roles": {"lead": "lead", "test_writer": "gpt", "developer": "unknown", "qa": "qa"}},
         {"gitea": {"url": "http://g", "bot_user": "bot", "reviewers": ["bot"]}},

@@ -75,7 +75,8 @@ python3 -m venv .venv && . .venv/bin/activate
 pip install -e '.[dev]'
 ```
 
-1. Edit `project.yaml`. Copy the names in `required_checks` from the status list on a commit.
+1. Edit `project.yaml`. Copy the names in `required_checks` from the status list on a commit. List the
+   ones that run tests in `test_checks` too: at least one must fail on the commit that adds the tests.
 2. Set the variables named in `.env.example`. Use long random values for the webhook secret and the
    operator token.
 3. In Gitea, give the bot write access to the pilot repository only. Protect `main`: no direct

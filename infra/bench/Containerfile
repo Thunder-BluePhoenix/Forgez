@@ -1,9 +1,12 @@
 # Disposable Frappe Bench for one CI job. It holds a Bench with the framework
 # installed, but no site and no database: the job script creates both every time.
 # Build it on Ubuntu 26.04, which ships the Python 3.14 and MariaDB 11.8 that
-# Frappe 16 needs.
+# Frappe 16 needs. Add --build-arg APPS=erpnext for apps that build on ERPNext.
 ARG BASE=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
-FROM ${BASE}
+ARG APPS=frappe
+FROM mcr.microsoft.com/playwright:v1.66.1-resolute@sha256:07fc423d482c7c7f6d901f2f0ed3b1c8d091210f10d413a4ea03d8d3a24ec8d7 AS browsers
+
+FROM ${BASE} AS frappe
 
 ARG TARGETARCH
 ARG NODE_VERSION=24.24.0
@@ -55,9 +58,34 @@ RUN bench init --frappe-branch "$FRAPPE_TAG" --python python3 \
  && uv pip install --python env/bin/python flit_core==3.12.0 \
  && rm -rf ~/.cache
 
+# Only browser tests need these assets. Building them takes too long for every job.
+RUN cd bench && bench build --production --force --app frappe && rm -rf ~/.cache
+
+FROM frappe AS erpnext
+ARG FRAPPE_TAG=v16.68.0
+ARG ERPNEXT_TAG=v16.64.1
+ARG ERPNEXT_COMMIT=3eb2a9435466b6b12667f37d0ef8318ba4f0ca35
+RUN test "${ERPNEXT_TAG%%.*}" = "${FRAPPE_TAG%%.*}" \
+ && cd bench \
+ && bench get-app --skip-assets --branch "$ERPNEXT_TAG" erpnext https://github.com/frappe/erpnext \
+ && test "$(git -C apps/erpnext rev-parse HEAD)" = "$ERPNEXT_COMMIT" \
+ && bench build --production --force --app erpnext \
+ && rm -rf ~/.cache
+
+FROM ${APPS}
 USER root
+# Browser tests have their own Python packages, so that they cannot hide one the app lacks.
+COPY browser-requirements.txt /opt/forgez/
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+COPY --from=browsers /ms-playwright/chromium_headless_shell-1260 \
+     /opt/ms-playwright/chromium_headless_shell-1260
+RUN python3 -m venv /opt/forgez/browser \
+ && /opt/forgez/browser/bin/pip install --no-cache-dir -r /opt/forgez/browser-requirements.txt \
+ && /opt/forgez/browser/bin/playwright install-deps chromium-headless-shell \
+ && rm -rf /var/lib/apt/lists/*
+
 COPY ci/ /opt/forgez/ci/
 RUN chmod -R a+rX,go-w /opt/forgez \
- && chmod 0755 /opt/forgez/ci/run_bench_tests.sh \
+ && chmod 0755 /opt/forgez/ci/run_*.sh \
  && python3 /opt/forgez/ci/versions.py /home/frappe/bench > /opt/forgez/image.json
 WORKDIR /

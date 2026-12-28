@@ -8,23 +8,31 @@ import subprocess
 import sys
 from pathlib import Path
 
+BROWSERS = Path("/opt/ms-playwright")
+
 
 def output(*command: str) -> str:
     return subprocess.run(command, check=True, capture_output=True, text=True).stdout.strip()
 
 
+def version_of(app: Path) -> dict[str, str]:
+    git = ["git", "-c", f"safe.directory={app}", "-C", str(app)]
+    return {
+        "version": output(*git, "describe", "--tags", "--always"),
+        "commit": output(*git, "rev-parse", "HEAD"),
+    }
+
+
 def main(bench: Path) -> None:
-    frappe = bench / "apps/frappe"
     packages = output("uv", "pip", "freeze", "--python", str(bench / "env/bin/python"))
-    git = ["git", "-c", f"safe.directory={frappe}", "-C", str(frappe)]
     versions = {
-        "frappe": output(*git, "describe", "--tags", "--always"),
-        "frappe_commit": output(*git, "rev-parse", "HEAD"),
+        "apps": {app.name: version_of(app) for app in sorted((bench / "apps").iterdir())},
         "bench": output("bench", "--version").splitlines()[-1],
         "python": output(str(bench / "env/bin/python"), "--version"),
         "node": output("node", "--version"),
         "mariadb": output("mariadbd", "--version"),
         "redis": output("redis-server", "--version"),
+        "browser": output(str(next(BROWSERS.glob("*/*/chrome-headless-shell"))), "--version"),
         "packages_sha256": hashlib.sha256(packages.encode()).hexdigest(),
     }
     json.dump(versions, sys.stdout, indent=2)

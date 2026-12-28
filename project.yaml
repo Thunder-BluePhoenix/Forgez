@@ -9,12 +9,19 @@ gitea:
   reviewers: [rahul]               # Gitea logins whose "request changes" reviews count
 
 # Copy these names from a commit's status list in Gitea.
-required_checks: ["Bench verification / bench-test (pull_request)"]
-test_check: "Bench verification / bench-test (pull_request)"
+required_checks:
+  - Bench verification / bench-test (pull_request)
+  - Bench verification / migration-test (pull_request)
+  - Bench verification / browser-test (pull_request)
+# At least one of these must fail on the commit that adds the failing tests.
+test_checks:
+  - Bench verification / bench-test (pull_request)
+  - Bench verification / migration-test (pull_request)
+  - Bench verification / browser-test (pull_request)
 # Fails when the test environment broke. No repair is started then.
 infra_checks: ["Bench verification / bench-environment (pull_request)"]
 
-test_paths: ["**/test_*.py"]
+test_paths: ["**/test_*.py", "browser_tests/**", "migration_tests/**"]
 protected_paths: ["pyproject.toml", "setup.cfg"]
 
 limits:
