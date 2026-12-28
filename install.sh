@@ -18,6 +18,8 @@ main() {
 	[ "$(id -u)" = 0 ] || fail "run it as root, with sudo"
 	command -v apt-get >/dev/null && [ -d /run/systemd/system ] ||
 		fail "it needs Ubuntu 26.04, or a similar system with apt and systemd"
+	[ ! -e /etc/forgez/project.yaml ] || [ -e /etc/forgez/setup.env ] ||
+		fail "this machine was set up by hand, so nothing was changed. Update it by hand too"
 
 	echo "Getting ForgeZ. This takes a minute."
 	export DEBIAN_FRONTEND=noninteractive

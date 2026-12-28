@@ -124,7 +124,7 @@ def setup(ask: bool) -> None:
     say(f"  Dashboard: http://127.0.0.1:3000   Gitea: {url}")
     say(f"  To see your password and token: sudo cat {settings.SIGN_IN}")
     if missing:
-        say("  To add keys, sign-ins or Discord: sudo forgez setup")
+        say("  No task can run until each model has a key or sign-in: sudo forgez setup")
     if not healthy:
         raise SystemExit(1)
 
