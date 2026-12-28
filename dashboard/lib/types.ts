@@ -48,6 +48,8 @@ export type Task = {
   reason: string;
   created_at: number;
   updated_at: number;
+  /** What a queued task waits for, apart from a free agent. Empty when nothing holds it. */
+  waits_for: string;
   /** Only in the list of tasks. */
   stopped_in?: State | null;
 };
@@ -80,7 +82,10 @@ export type AuditEntry = {
 
 export type TaskDetail = Task & { attempts: Attempt[]; audit: AuditEntry[] };
 
-export type Project = { id: string; paused: number; halted: string };
+/** Money spent since the first of the month. Without a budget, only the tasks have a limit. */
+export type Month = { budget_usd: number | null; spent_usd: number; reserved_usd: number };
+
+export type Project = { id: string; paused: number; halted: string; month: Month };
 
 export type Check = {
   context: string;

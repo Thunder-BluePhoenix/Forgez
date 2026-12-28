@@ -52,7 +52,7 @@ test("the board, a task and the usage page fit a phone", async ({ page }) => {
 
 test("a finished task shows its evidence and its runs", async ({ page }) => {
   await signIn(page, "demo-read");
-  await page.getByRole("link", { name: /FZ-002/ }).click();
+  await page.getByRole("link", { name: /^FZ-002/ }).click();
   await expect(page.getByText(/^100.00 against 99.99 raised/)).toBeVisible();
   await expect(page.getByText("QA added tests/test_qa_rounding.py.")).toBeVisible();
   await expect(page.getByRole("listitem").filter({ hasText: "Bench / test" })).toContainText(
@@ -166,4 +166,15 @@ test("stopping every agent takes two taps", async ({ page }) => {
   await expect(page.getByText("Emergency stop")).toBeVisible();
   await page.getByRole("button", { name: "Resume the project" }).click();
   await expect(page.getByText("Agents start work as soon as a task is approved.")).toBeVisible();
+});
+
+test("a task that needs the files of another says so", async ({ page }) => {
+  await signIn(page, "demo-read");
+  await expect(page.getByRole("link", { name: /FZ-007/ })).toContainText(
+    "Waits for FZ-002 to be merged",
+  );
+  await page.goto("/p/pilot/tasks/FZ-007");
+  await expect(page.getByText(/^Waits for FZ-002 to be merged/)).toBeVisible();
+  await page.goto("/p/pilot/usage");
+  await expect(page.getByText(/of \$40\.00 spent this month/)).toBeVisible();
 });

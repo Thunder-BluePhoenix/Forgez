@@ -9,6 +9,8 @@ up the databases every day. They need Linux with systemd 254 or newer and Python
 | `forgez-discord.service` | The Discord bridge |
 | `forgez-dashboard.service` | The web dashboard |
 | `forgez-backup.service`, `.timer` | A daily backup of both databases |
+| `forgez-controller@`, `forgez-discord@`, `forgez-backup@` | The same for [each further project](#several-projects) |
+| `forgez-slots.conf` | How many agents may run at a time in all projects together |
 
 ## Set up
 
@@ -103,6 +105,55 @@ only you use it, a private network such as a VPN is safer than a public address.
 
 After an update of ForgeZ, build again and run `systemctl restart forgez-dashboard`.
 
+## Several projects
+
+Each further product gets a controller of its own, with its own Linux user, database, secrets, bot
+account, budget and backups. No project can read another's files, and a stop, a crash or a spent
+budget in one does not touch the others. The dashboard shows them all.
+
+1. Copy the units. Set how many agents this machine can run at a time, one line for each in
+   `forgez-slots.conf`:
+
+   ```sh
+   cp infra/host/*@.* /etc/systemd/system/ && systemctl daemon-reload
+   cp infra/host/forgez-slots.conf /etc/tmpfiles.d/
+   systemd-tmpfiles --create /etc/tmpfiles.d/forgez-slots.conf
+   ```
+
+   Set `agent_slots: /run/forgez/agents` in the `project.yaml` of the first project and restart it.
+   New projects copy that. Free slots go to whichever project asks first, so keep
+   `concurrent_writers` below the number of slots, or one project can take them all.
+
+2. Write the new project's files, as root in `/opt/forgez`:
+
+   ```sh
+   .venv/bin/python -m controller.new_project adhyayan --repo products/adhyayan \
+     --from /etc/forgez/project.yaml --monthly-budget 50 --app /root/adhyayan
+   ```
+
+   It takes the models, limits and checks from the first project. It also copies people's operator
+   tokens, so that one sign-in opens both, and the model keys. For a separate bill, or to revoke
+   one project alone, give each project its own keys. `--app` writes a new Frappe app from the
+   template, ready to push. For an app that exists, leave `--app` out, or use it to get
+   `.gitea/workflows/bench.yml` and `AGENTS.md` to copy.
+
+3. Follow the steps it prints. They create the user, the bot, the webhook and the services. If a
+   model uses a subscription, log in once more as `forgez-NAME`, with
+   `/var/lib/forgez-NAME/.forgez/openai` as the directory.
+
+4. Give the project a CI runner of its own: register it with a token from the settings of the
+   project's repository in Gitea, not with one for all of Gitea. It then takes no other project's
+   jobs. A project you trust less belongs on a runner on another machine.
+
+5. For Discord, create a second app and bot, and give the project its own channel. Two projects
+   cannot share a bot, because each bridge refuses commands from other channels. Add a `discord`
+   section with `controller_url: http://127.0.0.1:PORT`, write `discord.env` next to the project's
+   `controller.env`, and start `forgez-discord@NAME`.
+
+The rest of this page applies to each project, with its own names: `forgez-controller@NAME`,
+`/etc/forgez/projects/NAME/`, `/var/lib/forgez-NAME/` and `/var/backups/forgez-NAME/`. An emergency
+stop covers one project. To stop them all, run `systemctl stop 'forgez-controller*'`.
+
 ## How it behaves
 
 - **Crash or kill:** systemd ends what is left of the agents and starts the controller again after 5
@@ -128,6 +179,7 @@ Discord and to the log. The limits are under `alerts` in `project.yaml`.
 | CI has not finished | Reads the status every 30 seconds, and stops the task after `ci_timeout_minutes` | The runner in Gitea |
 | Disk, memory or load | Starts no new agent | Old containers and files on this machine |
 | Something keeps failing | Keeps trying. Starts no agent while Gitea is away | The error in the message |
+| This month's budget does not cover a task | Starts no run of that task | Raise `max_cost_per_month_usd` and restart, or wait for the next month |
 | Bridge stopped reading | Keeps all updates for later | `systemctl status forgez-discord` |
 | Old or missing backup | Nothing | `systemctl status forgez-backup` |
 

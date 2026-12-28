@@ -216,7 +216,13 @@ def finding(result: str, evidence: str = "tried ' '") -> dict[str, Any]:
     return {"findings": [{"criterion": 1, "result": result, "evidence": evidence}]}
 
 
-READY = answer({"decision": "ready", "message": "start with whitespace"})
+def ready(*files: str) -> Step:
+    """The lead confirms the criteria and names the files."""
+    plan = {"decision": "ready", "message": "start with whitespace", "files": files}
+    return answer(plan)
+
+
+READY = ready("app.py", "tests/test_name.py")
 MET = answer(finding("met"))
 NOT_MET = answer(finding("not_met", "blank name accepted"))
 

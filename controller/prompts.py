@@ -40,9 +40,12 @@ GOALS = {
 
 ANSWERS = {
     Kind.PLAN: (
-        '{"decision": "ready" or "ask", "message": "..."}\n'
+        '{"decision": "ready" or "ask", "message": "...", "files": ["..."]}\n'
         '- "ready": the message is a short brief for the developer: order of work, files '
         "involved, cases to cover. It explains the approved scope and cannot add to it.\n"
+        "- files: every file the task will change or add, tests included, as paths from the top "
+        "of the repository. Name a directory only if you cannot know the file. Another task that "
+        "needs one of them waits until this one is merged. Leave it out if you ask.\n"
         '- "ask": the message is the question a person must answer, or how to split work that '
         "is too large."
     ),

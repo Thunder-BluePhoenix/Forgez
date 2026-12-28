@@ -43,6 +43,26 @@ def claim(data_dir: Path, name: str) -> IO[str]:
     return lock
 
 
+def take_slot(folder: Path) -> IO[str] | None:
+    """Hold one of the machine's places for an agent, or None if all are taken. Close to release.
+
+    The system frees it when this process ends, however it ends. Reading is enough to lock a
+    file, so projects that run as different users can share files that none of them can change.
+    """
+    slots = sorted(path for path in folder.iterdir() if path.is_file())
+    if not slots:
+        raise FileNotFoundError(f"{folder} has no files, so it allows no agent")
+    for path in slots:
+        slot = path.open()
+        try:
+            fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            slot.close()
+        else:
+            return slot
+    return None
+
+
 @contextmanager
 def configuring() -> Iterator[None]:
     """Turn a mistake in the config or the environment into one message and exit code 78."""

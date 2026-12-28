@@ -26,6 +26,7 @@ from tests.conftest import (
     Factory,
     Step,
     answer,
+    ready,
     write,
 )
 
@@ -46,7 +47,7 @@ def paid(step: Step, cost: float, tokens: int, minutes: float, factory: Factory)
 
 class Demo:
     def __init__(self, folder: Path) -> None:
-        self.factory = Factory(folder)
+        self.factory = Factory(folder, max_cost_per_month_usd=40)
         self.factory.clock.now = time.time() - 9 * 3600
 
     def add(self, title: str, requirement: str, *acceptance: str) -> int:
@@ -146,7 +147,11 @@ class Demo:
             "The file has one row for each account",
         )
         self.approve(in_ci)
-        self.steps(tests, code)
+        self.steps(
+            write("tests/test_export.py", "assert export()\n"),
+            write("export.py", "def export():\n    return 'account,total'\n"),
+            lead=ready("export.py", "tests/test_export.py"),
+        )
         self.tick()
         self.ci(in_ci, "failure")
         self.expect(in_ci, "CI_PENDING")
@@ -163,6 +168,17 @@ class Demo:
             "Customers forget due dates. Send one e-mail three days before.",
             "One reminder is sent for each unpaid invoice",
         )
+
+        waiting = self.add(
+            "Name both totals in the journal entry list",
+            "Show the total debit and credit of each journal entry in the list.",
+            "The list has both totals",
+        )
+        self.approve(waiting)
+        self.steps(tests)
+        self.tick()
+        self.expect(waiting, "QUEUED")
+
         self.approve(running)
         f.clock.now = time.time() - 95
         leased = f.store.acquire(1, 86_400, f.engine._role)
