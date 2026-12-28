@@ -70,22 +70,41 @@ only the controller starts the next run. Each handoff is in the audit trail and 
 
 ### One command
 
-On an Ubuntu 26.04 server with 25 GB of free disk and 8 GB of memory or more:
+**Ubuntu 26.04**, with 25 GB of free disk and 8 GB of memory:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Thunder-BluePhoenix/Forgez/main/install.sh | sudo bash
 ```
 
+**macOS 14 or newer** (15.5 on Intel), with 40 GB of free disk and 16 GB of memory:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Thunder-BluePhoenix/Forgez/main/install.sh | bash
+```
+
+**Windows 10 or 11**, with 40 GB of free disk and 16 GB of memory, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/Thunder-BluePhoenix/Forgez/main/install.ps1 | iex
+```
+
 It asks for your name, your model keys or ChatGPT sign-in, and Discord if you want it. Then it installs
-and starts everything on this machine: Gitea with a protected pilot repository, the test runner and
+and starts everything: Gitea with a protected pilot repository, the test runner and
 its Frappe Bench image, OMP, the controller, the web dashboard and daily backups. The first time takes
-10 to 30 minutes.
+10 to 30 minutes. On a Mac or Windows, ForgeZ runs in a small Ubuntu of its own. If Windows has no WSL
+yet, the command installs it and asks you to restart and run it again.
+
+Then open <http://localhost:3000> for the dashboard and <http://localhost:3001> for Gitea. These
+commands need `sudo` on Ubuntu only:
 
 | Command | Effect |
 | --- | --- |
-| `sudo forgez setup` | Finishes a setup that stopped, or adds a key, a sign-in or Discord |
-| `sudo forgez check` | Shows what works, what does not and what to do next |
-| `sudo forgez update` | Makes a backup, then gets and starts the newest ForgeZ |
+| `forgez setup` | Finishes a setup that stopped, or adds a key, a sign-in or Discord |
+| `forgez check` | Shows what works, what does not and what to do next |
+| `forgez sign-in` | Shows your Gitea password and dashboard token |
+| `forgez logs` | Shows the last messages of the controller, or of the service you name |
+| `forgez update` | Makes a backup, then gets and starts the newest ForgeZ |
+| `forgez stop`, `forgez start` | On a Mac or Windows, turns the Ubuntu with everything in it off or on |
 
 See [what it sets up](infra/host/README.md#one-command) and its limits.
 

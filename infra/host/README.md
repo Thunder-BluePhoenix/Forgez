@@ -9,6 +9,7 @@ up the databases every day. They need Linux with systemd 254 or newer and Python
 | `forgez-discord.service` | The Discord bridge |
 | `forgez-dashboard.service` | The web dashboard |
 | `forgez-runner.service` | The CI runner, if the one command set up this machine |
+| `forgez-gitea.socket`, `.service` | Gitea on `localhost:3001`, if the one command set up this machine |
 | `forgez-backup.service`, `.timer` | A daily backup of both databases |
 
 ## One command
@@ -25,9 +26,9 @@ its runner too. It is for a new machine: it stops if `/etc/forgez/project.yaml` 
 
 - **Run it again at any time.** It keeps your edits to `project.yaml`, your secrets and your data, and
   does only what is missing. It restarts the services, which puts a running task back in the queue.
-- **Only this machine can open it.** The dashboard is on `127.0.0.1:3000` and Gitea on Docker's own
-  address, port 3001. From another computer, open an SSH tunnel with
-  `ssh -L 3000:127.0.0.1:3000 -L 3001:GITEA_ADDRESS:3001 SERVER`, or see
+- **Only this machine can open it.** The dashboard is on `localhost:3000` and Gitea on
+  `localhost:3001`. From another computer, open an SSH tunnel with
+  `ssh -L 3000:localhost:3000 -L 3001:localhost:3001 SERVER`, or see
   [Web dashboard](#web-dashboard) for a proxy.
 - **CI shares the machine.** Jobs run code that agents wrote, in containers without extra rights.
   They can reach the network and Gitea's sign-in page, but not the controller. Use a machine that
@@ -36,6 +37,27 @@ its runner too. It is for a new machine: it stops if `/etc/forgez/project.yaml` 
 - **Gitea is not in the daily backup.** Back up `/var/lib/forgez-gitea` as well.
 - **Without a terminal**, `--no-questions` takes `FORGEZ_OWNER`, `ANTHROPIC_API_KEY` and
   `OPENAI_API_KEY` from the environment: `curl ... | sudo -E bash -s -- --no-questions`.
+
+### On a Mac or Windows
+
+ForgeZ needs systemd, `bubblewrap` and Linux containers. So the same command makes an Ubuntu 26.04 just
+for ForgeZ, and everything on this page is inside it.
+
+| | macOS | Windows |
+| --- | --- | --- |
+| Ubuntu runs in | A virtual machine made with [Lima](https://lima-vm.io) | WSL, as the distribution `ForgeZ` |
+| It takes | 4 processors, 8 GB of memory, up to 80 GB of disk | Up to half of the memory, unless your `.wslconfig` says otherwise |
+| Starts | When you log in | When you sign in |
+| Open a shell in it | `LIMA_HOME=~/.forgez/vm ~/.forgez/lima-*/bin/limactl shell forgez` | `wsl -d ForgeZ` |
+
+- **Agents cannot see your files.** No folder of the Mac is shared. In WSL, the Windows drives and
+  Windows programs are turned off for this distribution. WSL is still a weaker wall than a separate
+  machine, because all distributions share one kernel.
+- **It stops when the computer sleeps.** Tasks go on when it wakes up. For work around the clock, use a
+  server.
+- **To remove it with all its data**, first copy what you need. On a Mac: `forgez stop`, then
+  `LIMA_HOME=~/.forgez/vm ~/.forgez/lima-*/bin/limactl delete forgez`. On Windows:
+  `wsl --unregister ForgeZ`.
 
 ## Set up by hand
 

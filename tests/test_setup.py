@@ -13,7 +13,7 @@ from forgez_setup.host import SetupError
 from forgez_setup.settings import Answers, Discord
 
 ROOT = Path(__file__).parent.parent
-URL = "http://172.17.0.1:3001"
+URL = forge.URL
 
 
 def project(answers: Answers, text: str = "") -> tuple[str, Config]:
@@ -167,5 +167,12 @@ def test_the_runner_config_names_the_image_to_build(monkeypatch: pytest.MonkeyPa
     )
 
 
-def test_the_installer_is_valid_shell() -> None:
+def test_the_installers_are_valid() -> None:
     subprocess.run(["sh", "-n", ROOT / "install.sh"], check=True)
+    # Windows PowerShell 5.1 reads a file without a mark as an old code page.
+    assert (ROOT / "install.ps1").read_text().isascii()
+
+
+def test_localhost_leads_to_the_port_of_gitea() -> None:
+    socket = (ROOT / "infra/host/forgez-gitea.socket").read_text()
+    assert f"ListenStream=127.0.0.1:{forge.PORT}\n" in socket
