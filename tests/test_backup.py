@@ -42,6 +42,7 @@ def test_backup_and_restore(saved: Factory, tmp_path: Path) -> None:
     links.link(1, 77)
     to_green(saved)
     before = saved.task
+    saved.store.add_session("signed out after the backup", "rahul", NOW + 9e9)
     archive = save(saved, tmp_path)
     assert archive.stat().st_mode & 0o777 == 0o600
     assert backup.newest_backup(archive.parent) == NOW
@@ -52,6 +53,7 @@ def test_backup_and_restore(saved: Factory, tmp_path: Path) -> None:
     notes = restore(saved, tmp_path, archive)
     assert "No agent runs" in notes[0] and "replaced-" in notes[1] and len(notes) == 2
     assert saved.task == before
+    assert not saved.store.session("signed out after the backup", "rahul")
     project = saved.store.project("pilot")
     assert project["paused"] and "2027-01-15 08:00 UTC" in project["halted"]
     links = Links(saved.config.data_dir / "discord.db")

@@ -168,4 +168,5 @@ def restore(config: Config, config_path: Path, archive: Path, now: float) -> lis
     reason = f"restored from the backup of {made:%Y-%m-%d %H:%M} UTC"
     store = Store(data / "forgez.db")
     store.halt(config.project, "restore", reason)
+    store.end_all_sessions()  # or one that was signed out after the backup would work again
     return [f"ForgeZ is {reason}. No agent runs until you resume the project.", *notes]

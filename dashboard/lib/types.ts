@@ -1,0 +1,144 @@
+/** What the controller sends. See controller/api.py and controller/store.py. */
+
+export type Access = "read" | "work" | "approve";
+
+export type State =
+  | "DRAFT"
+  | "APPROVED"
+  | "QUEUED"
+  | "RUNNING"
+  | "PR_OPEN"
+  | "RED_PENDING"
+  | "CI_PENDING"
+  | "FIX_REQUIRED"
+  | "REVIEW_PENDING"
+  | "CHANGES_REQUESTED"
+  | "MERGED"
+  | "BLOCKED"
+  | "ESCALATED"
+  | "CANCELLED";
+
+export type Kind = "plan" | "write_tests" | "implement" | "repair" | "review_fix" | "qa" | "triage";
+
+export type Me = { name: string; access: Access; project: string; repo: string };
+
+export type Task = {
+  id: number;
+  key: string;
+  title: string;
+  requirement: string;
+  acceptance: string[];
+  created_by: string;
+  state: State;
+  next_kind: Kind;
+  revision: number;
+  paused: number;
+  branch: string;
+  head_sha: string | null;
+  qa_sha: string | null;
+  qa_report: string | null;
+  pr_number: number | null;
+  pr_url: string | null;
+  repair_attempts: number;
+  review_rounds: number;
+  discussion_rounds: number;
+  budget_usd: number;
+  cost_usd: number;
+  brief: string;
+  reason: string;
+  created_at: number;
+  updated_at: number;
+  /** Only in the list of tasks. */
+  stopped_in?: State | null;
+};
+
+export type Attempt = {
+  id: number;
+  number: number;
+  kind: Kind;
+  role: string;
+  model: string;
+  head_sha: string | null;
+  outcome: string | null;
+  summary: string;
+  usage: string;
+  cost_usd: number;
+  started_at: number;
+  finished_at: number | null;
+};
+
+export type AuditEntry = {
+  id: number;
+  at: number;
+  actor: string;
+  from_state: State;
+  to_state: State;
+  head_sha: string | null;
+  reason: string;
+  handoff: string | null;
+};
+
+export type TaskDetail = Task & { attempts: Attempt[]; audit: AuditEntry[] };
+
+export type Project = { id: string; paused: number; halted: string };
+
+export type Check = {
+  context: string;
+  state: string;
+  description: string;
+  url: string;
+  role: "required" | "setup" | "other";
+};
+
+export type Pull = {
+  state: "open" | "closed" | "merged";
+  head_sha: string;
+  checks: Check[];
+  files: { path: string; status: string; additions: number; deletions: number }[];
+  reviews: { login: string; state: string; commit_id: string; body: string }[];
+};
+
+export type Call = { tool: string; about: string; state: "running" | "done" | "failed" };
+
+export type QaReport = {
+  report: {
+    findings: { criterion: number; result: "met" | "not_met" | "unclear"; evidence: string }[];
+    other_defects: string[];
+  };
+  tests: string[];
+};
+
+export type Used = {
+  runs: number;
+  cost_usd: number;
+  input_tokens: number;
+  output_tokens: number;
+};
+
+export type Report = {
+  tasks: {
+    task: string;
+    title: string;
+    state: State;
+    seconds: number | null;
+    first_pass: boolean | null;
+    repairs: number;
+    review_seconds: number;
+    cost_usd: number;
+  }[];
+  merged: number;
+  first_pass_ci_rate: number | null;
+  models: Record<string, Used>;
+};
+
+export type Metrics = {
+  queue: { ready: number; oldest_age: number; held_back_by: Record<string, string> };
+  leases: { task: string; expires_in: number; age: number }[];
+  ci: { task: string; state: State; age: number }[];
+  cost_usd: number;
+  host: { free_disk_gb: number; free_memory_mb: number; load_per_cpu: number };
+  failing: Record<string, { error: string; age: number }>;
+  backup_age: number | null;
+};
+
+export type Alert = { id: number; at: number; key: string; message: string };

@@ -7,6 +7,7 @@ process environment holds the values.
 from __future__ import annotations
 
 import os
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
@@ -144,6 +145,25 @@ class Gitea(Strict):
         return self
 
 
+class Access(StrEnum):
+    """What a person may do in this project. Each level includes the ones before it."""
+
+    READ = "read"
+    # Write drafts and handle tasks, including every way to stop one.
+    WORK = "work"
+    # Decide what agents may do and spend: approve, retry, and lift a project-wide stop.
+    APPROVE = "approve"
+
+    def allows(self, needed: Access) -> bool:
+        levels = list(Access)
+        return levels.index(self) >= levels.index(needed)
+
+
+class Operator(Strict):
+    token_env: str
+    access: Access = Access.APPROVE
+
+
 class Discord(Strict):
     """Settings for the Discord bridge. The controller itself does not use them."""
 
@@ -176,11 +196,19 @@ class Config(Strict):
     models: dict[str, ModelProfile]
     roles: Roles
     omp: Omp = Omp()
-    # API caller name -> environment variable holding that caller's token.
-    operators: dict[str, str] = Field(min_length=1)
+    # API caller name -> their token's environment variable and what they may do.
+    operators: dict[str, Operator] = Field(min_length=1)
     discord: Discord | None = None
     alerts: Alerts = Alerts()
     backups: Backups | None = None
+
+    @field_validator("operators", mode="before")
+    @classmethod
+    def _short_operator(cls, value: Any) -> Any:
+        """``rahul: VARIABLE`` is short for full access with the token in that variable."""
+        if not isinstance(value, dict):
+            return value
+        return {k: {"token_env": v} if isinstance(v, str) else v for k, v in value.items()}
 
     @model_validator(mode="after")
     def _references(self) -> Config:

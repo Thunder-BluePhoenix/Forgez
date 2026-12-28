@@ -1,0 +1,36 @@
+[Unit]
+Description=ForgeZ web dashboard
+Documentation=https://github.com/Thunder-BluePhoenix/Forgez/blob/main/infra/host/README.md
+Wants=network-online.target
+# Only an order: without the controller, the dashboard still runs and says that it is away.
+After=network-online.target forgez-controller.service
+StartLimitIntervalSec=0
+
+[Service]
+# A user of its own, which cannot read the controller's files. It needs no secret.
+DynamicUser=yes
+WorkingDirectory=/opt/forgez/dashboard/.next/standalone
+ExecStart=/usr/bin/env node server.js
+# How Node ends after a normal stop.
+SuccessExitStatus=143
+Environment=NODE_ENV=production HOSTNAME=127.0.0.1 PORT=3000
+Environment=FORGEZ_CONTROLLERS=forge-pilot=http://127.0.0.1:8080
+
+Restart=always
+RestartSec=5
+RestartSteps=6
+RestartMaxDelaySec=5min
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

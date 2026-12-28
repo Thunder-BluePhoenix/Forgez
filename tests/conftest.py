@@ -150,6 +150,8 @@ class FakeGitea:
                 self.pulls[int(match[1]) - 1] |= json.loads(request.content)
                 return httpx.Response(201, json=self._pull(self.pulls[int(match[1]) - 1]))
             return httpx.Response(200, json=self._pull(self.pulls[int(match[1]) - 1]))
+        if match := re.fullmatch(r"/pulls/(\d+)/files", path):
+            return httpx.Response(200, json=self._files(int(match[1])) if first else [])
         if re.fullmatch(r"/pulls/\d+/reviews", path):
             return httpx.Response(200, json=self.reviews if first else [])
         if re.fullmatch(r"/pulls/\d+/reviews/\d+/comments", path):
@@ -170,6 +172,14 @@ class FakeGitea:
         if re.fullmatch(r"/actions/jobs/\d+/logs", path):
             return httpx.Response(200, text=self.log)
         raise AssertionError(f"unexpected request {request.method} {path}")
+
+    def _files(self, number: int) -> list[dict[str, Any]]:
+        branch = self.pulls[number - 1]["head"]["ref"]
+        lines = git(self.remote, "diff", "--numstat", f"main...{branch}").splitlines()
+        return [
+            {"filename": path, "status": "changed", "additions": int(more), "deletions": int(less)}
+            for more, less, path in (line.split("\t") for line in lines)
+        ]
 
     def _pulls(self, state: str) -> list[dict[str, Any]]:
         return [self._pull(p) for p in reversed(self.pulls) if state in ("all", p["state"])]

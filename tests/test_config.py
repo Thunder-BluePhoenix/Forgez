@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from controller.config import Config, ModelProfile, Sandbox, load_config
+from controller.config import Access, Config, ModelProfile, Sandbox, load_config
 from tests.conftest import make_config
 
 
@@ -24,6 +24,7 @@ def test_shipped_example_is_valid() -> None:
         {"required_checks": ["Bench / test (pull_request)", "ForgeZ / QA"]},
         {"discord": {"guild_id": 1, "channel_id": 2, "role_id": 3, "users": {4: "unknown"}}},
         {"discord": {"guild_id": 1, "channel_id": 2, "role_id": 3, "users": {}}},
+        {"operators": {"rahul": {"token_env": "A", "access": "admin"}}},
     ],
 )
 def test_unsafe_config_is_refused(tmp_path: Path, change: dict) -> None:
@@ -44,3 +45,11 @@ def test_fuzzy_model_and_implicit_no_sandbox_are_refused() -> None:
         ModelProfile(model="opus")
     with pytest.raises(ValidationError):
         Sandbox(mode="none")
+
+
+def test_an_operator_has_full_access_unless_told_otherwise(tmp_path: Path) -> None:
+    given = {"rahul": "A", "guest": {"token_env": "B", "access": "read"}}
+    config = Config.model_validate(make_config(tmp_path).model_dump() | {"operators": given})
+    operators = config.operators
+    assert operators["rahul"].token_env == "A" and operators["rahul"].access is Access.APPROVE
+    assert operators["guest"].access is Access.READ

@@ -56,7 +56,7 @@ def main() -> None:
 
     with configuring():
         token = secret(config.gitea.token_env)
-        operators = {name: secret(variable) for name, variable in config.operators.items()}
+        operators = {name: secret(who.token_env) for name, who in config.operators.items()}
         webhook_secret = secret(config.gitea.webhook_secret_env)
 
     lock = claim(config.data_dir, "controller")

@@ -23,6 +23,8 @@ from controller.config import ModelProfile, Omp
 
 MAX_OUTPUT_BYTES = 100_000_000
 KILL_GRACE_SECONDS = 30
+ACTIVITY_BYTES = 500_000
+ACTIVITY_CALLS = 20
 EXIT_COST_CAP = 3
 EXTRA_CA = "NODE_EXTRA_CA_CERTS"
 ETC_FILES = (
@@ -335,6 +337,41 @@ def spent(run_dir: Path, model: str) -> RunResult | None:
     except FileNotFoundError:
         return None
     return RunResult(Status.FAILED, "the controller stopped", seen.cost, seen.usage())
+
+
+def activity(run_dir: Path) -> list[dict[str, Any]] | None:
+    """The agent's latest tool calls, oldest first, from the end of the output it saved.
+
+    None means that there is no output, because the run has not started or it was deleted.
+    """
+    calls: dict[str, dict[str, Any]] = {}
+    try:
+        with (run_dir / "events.jsonl").open("rb") as file:
+            size = file.seek(0, os.SEEK_END)
+            file.seek(max(0, size - ACTIVITY_BYTES))
+            lines = file.read().decode(errors="replace").splitlines()
+    except FileNotFoundError:
+        return None
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:  # the first line may be cut, and the last may be half written
+            continue
+        if not isinstance(event, dict):
+            continue
+        name, key = event.get("type"), str(event.get("toolCallId"))
+        if name == "tool_execution_start":
+            given = event.get("args")
+            args = given if isinstance(given, dict) else {}
+            about = next((args[k] for k in ("path", "command", "pattern") if args.get(k)), "")
+            calls[key] = {
+                "tool": str(event.get("toolName")),
+                "about": str(about)[:300],
+                "state": "running",
+            }
+        elif name == "tool_execution_end" and key in calls:
+            calls[key]["state"] = "failed" if event.get("isError") else "done"
+    return list(calls.values())[-ACTIVITY_CALLS:]
 
 
 def _copy(

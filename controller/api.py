@@ -3,14 +3,16 @@
 Webhook handlers only store the event. They never start work.
 """
 
-# No "from __future__ import annotations" here: FastAPI could not resolve the
-# local Operator alias, and would read the caller's identity from the query.
+# No "from __future__ import annotations" here: FastAPI could not resolve local
+# aliases such as Reader, and would read the caller's identity from the query.
 
 import hashlib
 import hmac
 import json
 import logging
+import secrets
 import time
+from collections.abc import Callable
 from typing import Annotated, Any
 
 import httpx
@@ -19,7 +21,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from adapters.gitea import normalize, signature_ok
-from controller.config import Config
+from adapters.omp import activity
+from controller.config import QA_CHECK, Access, Config
 from controller.engine import Engine
 from controller.report import report
 from controller.service import STALL_SECONDS
@@ -29,6 +32,8 @@ log = logging.getLogger("forgez.api")
 
 MAX_WEBHOOK_BYTES = 1_000_000
 AUDIT_PAGE = 100
+SESSION_PREFIX = "fzs_"
+SESSION_SECONDS = 14 * 86400
 
 
 class Body(BaseModel):
@@ -61,14 +66,42 @@ def create_app(
     """``operators`` maps a caller's name to the token they must send."""
     app = FastAPI(title="ForgeZ controller", docs_url=None, redoc_url=None, openapi_url=None)
 
-    def operator(authorization: Annotated[str, Header()] = "") -> str:
+    def token_owner(authorization: Annotated[str, Header()] = "") -> str:
         given = authorization.removeprefix("Bearer ").encode()
         for name, token in operators.items():
             if hmac.compare_digest(given, token.encode()):
                 return name
         raise HTTPException(401, "unknown operator token")
 
-    Operator = Annotated[str, Depends(operator)]
+    def session_digest(name: str, session: str) -> str:
+        """Keyed with the operator's token, so replacing that token also ends their sessions."""
+        return hmac.new(operators[name].encode(), session.encode(), hashlib.sha256).hexdigest()
+
+    def caller(authorization: Annotated[str, Header()] = "") -> str:
+        """Whoever sent an operator token, or a session token made with one."""
+        given = authorization.removeprefix("Bearer ")
+        if given.startswith(SESSION_PREFIX):
+            for name in operators:
+                if store.session(session_digest(name, given), name):
+                    return name
+            raise HTTPException(401, "the session has ended")
+        return token_owner(authorization)
+
+    def need(access: Access) -> Callable[[str], str]:
+        def check(who: Annotated[str, Depends(caller)]) -> str:
+            has = config.operators[who].access
+            if not has.allows(access):
+                raise HTTPException(
+                    403,
+                    f"{who} has {has} access to {config.project}, and this needs {access} access",
+                )
+            return who
+
+        return check
+
+    Reader = Annotated[str, Depends(need(Access.READ))]
+    Worker = Annotated[str, Depends(need(Access.WORK))]
+    Approver = Annotated[str, Depends(need(Access.APPROVE))]
 
     @app.exception_handler(Conflict)
     def _conflict(_: Request, error: Exception) -> JSONResponse:
@@ -116,8 +149,35 @@ def create_app(
         )
         return {"status": "stored" if fresh else "duplicate"}
 
+    @app.post("/sessions", status_code=201)
+    def sign_in(who: Annotated[str, Depends(token_owner)]) -> dict[str, Any]:
+        """Trade an operator token for one that ends by itself, for the dashboard's cookie."""
+        session = SESSION_PREFIX + secrets.token_urlsafe(32)
+        expires_at = store.clock() + SESSION_SECONDS
+        store.add_session(session_digest(who, session), who, expires_at)
+        log.info("%s signed in", who)
+        return {"token": session, "expires_in": SESSION_SECONDS}
+
+    @app.delete("/sessions/current", status_code=204)
+    def sign_out(who: Reader, authorization: Annotated[str, Header()]) -> None:
+        store.end_session(session_digest(who, authorization.removeprefix("Bearer ")))
+
+    @app.get("/me")
+    def me(who: Reader) -> dict[str, Any]:
+        return {
+            "name": who,
+            "access": config.operators[who].access,
+            "project": config.project,
+            "repo": config.repo,
+        }
+
+    @app.get("/version")
+    def version(_: Reader) -> dict[str, str]:
+        """A cheap call for a reader that waits for something to change."""
+        return {"version": store.version(config.project)}
+
     @app.post("/tasks", status_code=201)
-    def create(new: NewTask, who: Operator) -> dict[str, Any]:
+    def create(new: NewTask, who: Worker) -> dict[str, Any]:
         return view(
             store.create_task(
                 config.project,
@@ -130,23 +190,52 @@ def create_app(
         )
 
     @app.get("/tasks")
-    def index(_: Operator) -> list[dict[str, Any]]:
-        return [view(task) for task in store.tasks()]
+    def index(_: Reader) -> list[dict[str, Any]]:
+        stopped_in = store.stopped_in()
+        return [view(t) | {"stopped_in": stopped_in.get(t["id"])} for t in store.tasks()]
 
     @app.get("/tasks/{task_id}")
-    def show(task_id: int, _: Operator) -> dict[str, Any]:
+    def show(task_id: int, _: Reader) -> dict[str, Any]:
         attempts = [
             {k: v for k, v in attempt.items() if k != "lease_token"}
             for attempt in store.attempts(task_id)
         ]
         return {**view(store.task(task_id)), "attempts": attempts, "audit": store.audit(task_id)}
 
+    @app.get("/tasks/{task_id}/pull")
+    def pull(task_id: int, _: Reader) -> dict[str, Any]:
+        """The pull request as Gitea shows it now, with the checks of the task's own commit."""
+        task = store.task(task_id)
+        if task["pr_number"] is None:
+            raise NotFound(f"{task_key(task_id)} has no pull request yet")
+        try:
+            found = engine.gitea.evidence(task["pr_number"], task["head_sha"])
+        except httpx.HTTPError as error:
+            raise HTTPException(502, f"Gitea did not answer: {error}") from error
+        for check in found["checks"]:
+            name = check["context"]
+            check["role"] = (
+                "required"
+                if name in (*config.required_checks, QA_CHECK)
+                else "setup"
+                if name in config.infra_checks
+                else "other"
+            )
+        return found
+
+    @app.get("/tasks/{task_id}/attempts/{number}/activity")
+    def run_activity(task_id: int, number: int, _: Reader) -> dict[str, Any]:
+        for attempt in store.attempts(task_id):
+            if attempt["number"] == number:
+                return {"calls": activity(engine.run_dir(attempt))}
+        raise NotFound(f"{task_key(task_id)} has no run {number}")
+
     @app.post("/tasks/{task_id}/approve")
-    def approve(task_id: int, body: Approve, who: Operator) -> dict[str, Any]:
+    def approve(task_id: int, body: Approve, who: Approver) -> dict[str, Any]:
         return view(store.approve(task_id, body.revision, who))
 
     @app.post("/tasks/{task_id}/retry")
-    def retry(task_id: int, body: Retry, who: Operator) -> dict[str, Any]:
+    def retry(task_id: int, body: Retry, who: Approver) -> dict[str, Any]:
         return view(
             engine.retry(
                 store.task(task_id), who, body.note, body.rewrite_tests, body.add_budget_usd
@@ -154,57 +243,57 @@ def create_app(
         )
 
     @app.post("/tasks/{task_id}/recheck")
-    def recheck(task_id: int, who: Operator) -> dict[str, Any]:
+    def recheck(task_id: int, who: Worker) -> dict[str, Any]:
         return view(engine.recheck(store.task(task_id), who))
 
     @app.post("/tasks/{task_id}/pause")
-    def pause(task_id: int, who: Operator) -> dict[str, Any]:
+    def pause(task_id: int, who: Worker) -> dict[str, Any]:
         return view(store.set_paused(task_id, True, who))
 
     @app.post("/tasks/{task_id}/resume")
-    def resume(task_id: int, who: Operator) -> dict[str, Any]:
+    def resume(task_id: int, who: Worker) -> dict[str, Any]:
         return view(store.set_paused(task_id, False, who))
 
     @app.post("/tasks/{task_id}/request-review")
-    def request_review(task_id: int, who: Operator) -> dict[str, Any]:
+    def request_review(task_id: int, who: Worker) -> dict[str, Any]:
         try:
             return view(engine.request_review(store.task(task_id), who))
         except httpx.HTTPError as error:
             raise HTTPException(502, f"Gitea did not accept the request: {error}") from error
 
     @app.post("/tasks/{task_id}/cancel")
-    def cancel(task_id: int, who: Operator) -> dict[str, Any]:
+    def cancel(task_id: int, who: Worker) -> dict[str, Any]:
         return view(store.cancel(task_id, who))
 
     @app.get("/project")
-    def project(_: Operator) -> dict[str, Any]:
+    def project(_: Reader) -> dict[str, Any]:
         return store.project(config.project)
 
     @app.post("/project/pause")
-    def pause_project(who: Operator) -> dict[str, Any]:
+    def pause_project(who: Worker) -> dict[str, Any]:
         log.info("%s paused the project", who)
         return store.set_project_paused(config.project, True)
 
     @app.post("/project/resume")
-    def resume_project(who: Operator) -> dict[str, Any]:
+    def resume_project(who: Approver) -> dict[str, Any]:
         log.info("%s resumed the project", who)
         return store.set_project_paused(config.project, False)
 
     @app.post("/project/halt")
-    def halt_project(who: Operator) -> dict[str, Any]:
+    def halt_project(who: Worker) -> dict[str, Any]:
         engine.halt(who)
         return store.project(config.project)
 
     @app.get("/metrics")
-    def metrics(_: Operator) -> dict[str, Any]:
+    def metrics(_: Reader) -> dict[str, Any]:
         return engine.monitor.measures()
 
     @app.get("/report")
-    def task_report(_: Operator) -> dict[str, Any]:
+    def task_report(_: Reader) -> dict[str, Any]:
         return report(store)
 
     @app.get("/alerts")
-    def alerts(_: Operator, after: int | None = None) -> dict[str, Any]:
+    def alerts(_: Reader, after: int | None = None) -> dict[str, Any]:
         """Alerts raised and cleared after an ID, in order, and those that are open now."""
         return {
             "last_id": store.last_alert_id(),
@@ -214,7 +303,7 @@ def create_app(
 
     @app.get("/audit")
     def audit(
-        _: Operator,
+        _: Reader,
         after: int | None = None,
         x_forgez_client: Annotated[str, Header()] = "",
     ) -> dict[str, Any]:

@@ -1,12 +1,13 @@
 # Operate ForgeZ on a server
 
-These systemd units keep the controller and the Discord bridge running, and back up their databases
-every day. They need Linux with systemd 254 or newer and Python 3.13 or newer. Ubuntu 26.04 has both.
+These systemd units keep the controller, the Discord bridge and the web dashboard running, and back
+up the databases every day. They need Linux with systemd 254 or newer and Python 3.13 or newer. Ubuntu 26.04 has both.
 
 | File | Purpose |
 | --- | --- |
 | `forgez-controller.service` | The controller and its agents |
 | `forgez-discord.service` | The Discord bridge |
+| `forgez-dashboard.service` | The web dashboard |
 | `forgez-backup.service`, `.timer` | A daily backup of both databases |
 
 ## Set up
@@ -63,6 +64,44 @@ ForgeZ also needs Git and `bubblewrap`. Run these as root, from a clone of this 
    This makes one small paid call per model. If `bwrap` reports `setting up uid map: Permission
    denied`, the system does not allow it to create user namespaces, which Ubuntu restricts with
    AppArmor. Allow it for `bwrap` with an AppArmor profile, not for every program.
+
+## Web dashboard
+
+It needs Node 22 or newer, outside `/home`. As root:
+
+```sh
+cd /opt/forgez/dashboard && npm ci && npm run build
+cp /opt/forgez/infra/host/forgez-dashboard.service /etc/systemd/system/
+systemctl edit forgez-dashboard        # if your project or its port is not the one in the unit
+systemctl daemon-reload && systemctl enable --now forgez-dashboard
+```
+
+In `systemctl edit`, set your own projects:
+
+```ini
+[Service]
+Environment=FORGEZ_CONTROLLERS=migratez=http://127.0.0.1:8080,adhyayan=http://127.0.0.1:8081
+```
+
+It listens on `127.0.0.1:3000`. To reach it from a phone, put an HTTPS proxy in front of it, for
+example Caddy, which also passes on Gitea's webhooks:
+
+```
+forgez.example.com {
+	handle /webhooks/* {
+		reverse_proxy 127.0.0.1:8080
+	}
+	handle {
+		reverse_proxy 127.0.0.1:3000
+	}
+}
+```
+
+Another proxy must send `X-Forwarded-Proto` and the public host name, or commands are refused and the
+cookie is not limited to HTTPS. Keep port 3000 and the controller's port closed to the outside. If
+only you use it, a private network such as a VPN is safer than a public address.
+
+After an update of ForgeZ, build again and run `systemctl restart forgez-dashboard`.
 
 ## How it behaves
 
