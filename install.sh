@@ -139,7 +139,7 @@ macos() {
 	input=/dev/null
 	if has_terminal; then input=/dev/tty; fi
 	"$lima" shell --workdir / forgez sudo \
-		FORGEZ_COMMAND="$command" FORGEZ_REF="$ref" \
+		FORGEZ_COMMAND="$command" FORGEZ_REF="$ref" FORGEZ_OWNER="${FORGEZ_OWNER:-}" \
 		sh -c "curl -fsSL $script | bash -s -- $*" <$input
 	echo "On this Mac, the command is: $command"
 }

@@ -143,7 +143,7 @@ def preflight(first: bool) -> None:
     if memory < MIN_MEMORY_GB:
         say(f"Warning: {memory:.0f} GB of memory. One test job alone may use 4 GB.")
     if platform.machine() != "x86_64":
-        say("Warning: ForgeZ has only been tested on x86-64 machines.")
+        say("Note: on ARM, ForgeZ has only been tested on an emulated processor.")
     for port, unit in PORTS.items():
         if not active(unit) and busy("127.0.0.1", port):
             raise SetupError(f"another program uses port {port}, which {unit} needs")
