@@ -143,9 +143,7 @@ def preflight(first: bool) -> None:
     if memory < MIN_MEMORY_GB:
         say(f"Warning: {memory:.0f} GB of memory. One test job alone may use 4 GB.")
     if platform.machine() != "x86_64":
-        say(
-            "Note: on ARM, the browser check has not been proven yet. The rest was tested in emulation."
-        )
+        say("Note: on ARM, the browser check in CI has not been proven yet.")
     for port, unit in PORTS.items():
         if not active(unit) and busy("127.0.0.1", port):
             raise SetupError(f"another program uses port {port}, which {unit} needs")
