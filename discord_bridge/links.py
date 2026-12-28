@@ -21,6 +21,10 @@ class Links:
             "CREATE TABLE IF NOT EXISTS alert_place"
             " (one INTEGER PRIMARY KEY CHECK (one = 1), alert_id INTEGER NOT NULL)"
         )
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS release_place"
+            " (one INTEGER PRIMARY KEY CHECK (one = 1), event_id INTEGER NOT NULL)"
+        )
 
     def close(self) -> None:
         self._db.close()
@@ -56,3 +60,11 @@ class Links:
     @alert_place.setter
     def alert_place(self, alert_id: int) -> None:
         self._db.execute("INSERT OR REPLACE INTO alert_place VALUES (1,?)", (alert_id,))
+
+    @property
+    def release_place(self) -> int | None:
+        return self._one("SELECT event_id FROM release_place")
+
+    @release_place.setter
+    def release_place(self, event_id: int) -> None:
+        self._db.execute("INSERT OR REPLACE INTO release_place VALUES (1,?)", (event_id,))

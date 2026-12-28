@@ -129,6 +129,8 @@ Discord and to the log. The limits are under `alerts` in `project.yaml`.
 | Disk, memory or load | Starts no new agent | Old containers and files on this machine |
 | Something keeps failing | Keeps trying. Starts no agent while Gitea is away | The error in the message |
 | Bridge stopped reading | Keeps all updates for later | `systemctl status forgez-discord` |
+| Staging service stopped asking for work | Offers the release until the service returns | `systemctl status forgez-staging` on its machine |
+| `main` has a commit nobody listed merged | Does not send it to staging | Who can push to `main` in Gitea |
 | Old or missing backup | Nothing | `systemctl status forgez-backup` |
 
 A task that uses up its repairs or its budget stops and asks for a person in its own thread.

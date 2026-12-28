@@ -3,6 +3,8 @@
 # commit with "bench migrate", and check the data. common.sh explains the exit status.
 source /opt/forgez/ci/common.sh
 target=${FORGEZ_BASE_SHA:?set FORGEZ_BASE_SHA to a commit of the target branch}
+# The first push to a new repository names no earlier commit. Then only check that it migrates.
+if [[ $target != *[!0]* ]]; then target=${FORGEZ_SHA:-}; fi
 
 patch_log() {
   mariadb --batch --skip-column-names "$database" -e 'SELECT patch FROM `tabPatch Log`' | sort

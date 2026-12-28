@@ -115,6 +115,30 @@ CREATE TABLE IF NOT EXISTS alerts (
 CREATE TABLE IF NOT EXISTS sessions (
   digest TEXT PRIMARY KEY, operator TEXT NOT NULL, expires_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS releases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  sha TEXT NOT NULL,
+  since_sha TEXT,  -- the last approved release when this one was opened
+  state TEXT NOT NULL, reason TEXT NOT NULL,
+  pr_number INTEGER, pr_url TEXT, merged_by TEXT NOT NULL,
+  tasks TEXT NOT NULL DEFAULT '[]', commits TEXT NOT NULL DEFAULT '[]',
+  checks_since REAL NOT NULL,
+  lease_token TEXT NOT NULL DEFAULT '', lease_expires_at REAL NOT NULL DEFAULT 0,
+  step TEXT NOT NULL DEFAULT '',
+  -- What the staging service reported.
+  artifact_sha256 TEXT NOT NULL DEFAULT '', backup TEXT NOT NULL DEFAULT '',
+  checks TEXT NOT NULL DEFAULT '[]', patches TEXT NOT NULL DEFAULT '[]', deployed_at REAL,
+  decided_by TEXT NOT NULL DEFAULT '', decided_at REAL,
+  created_at REAL NOT NULL, updated_at REAL NOT NULL,
+  UNIQUE (project_id, sha)
+);
+CREATE TABLE IF NOT EXISTS release_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  release_id INTEGER NOT NULL REFERENCES releases(id),
+  at REAL NOT NULL, actor TEXT NOT NULL,
+  from_state TEXT NOT NULL, to_state TEXT NOT NULL, sha TEXT NOT NULL, reason TEXT NOT NULL
+);
 """
 
 # Columns that databases made by an earlier version do not have yet.
@@ -727,6 +751,7 @@ class Store:
         """Changes whenever something that a reader of the project sees has changed."""
         row = self._all(
             "SELECT (SELECT max(id) FROM audit) AS audit, (SELECT max(id) FROM alerts) AS alert,"
+            " (SELECT max(id) FROM release_events) AS release,"
             " (SELECT max(id) FROM attempts) AS attempt, (SELECT sum(cost_usd) FROM tasks) AS cost,"
             " paused, halted FROM projects WHERE id=?",
             project_id,

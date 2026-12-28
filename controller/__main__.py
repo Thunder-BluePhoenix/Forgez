@@ -17,7 +17,7 @@ from adapters.notify import LogNotifier
 from adapters.omp import OmpRunner
 from controller.api import create_app
 from controller.check import check_models
-from controller.config import load_config, secret
+from controller.config import MissingSecret, load_config, secret
 from controller.engine import Engine
 from controller.service import claim, configuring, notify
 from controller.store import Store
@@ -58,6 +58,9 @@ def main() -> None:
         token = secret(config.gitea.token_env)
         operators = {name: secret(who.token_env) for name, who in config.operators.items()}
         webhook_secret = secret(config.gitea.webhook_secret_env)
+        staging_token = secret(config.release.token_env) if config.release else ""
+        if staging_token in operators.values():
+            raise MissingSecret("the staging service needs a token of its own, not a person's")
 
     lock = claim(config.data_dir, "controller")
 
@@ -80,7 +83,7 @@ def main() -> None:
     ticker = threading.Thread(target=loop, name="engine")
     ticker.start()
     try:
-        app = create_app(config, store, engine, webhook_secret, operators)
+        app = create_app(config, store, engine, webhook_secret, operators, staging_token)
         Server(uvicorn.Config(app, args.host, args.port, access_log=False)).run()
     except KeyboardInterrupt:
         log.info("stopping")

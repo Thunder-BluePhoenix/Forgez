@@ -48,6 +48,7 @@ def test_a_session_acts_as_its_person_until_sign_out(api: Api) -> None:
         "access": "approve",
         "project": "pilot",
         "repo": "products/pilot",
+        "releases": False,
     }
     other = api.sign_in("rahul")
     assert api.call(session, "DELETE", "/sessions/current").status_code == 204

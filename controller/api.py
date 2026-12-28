@@ -24,6 +24,7 @@ from adapters.gitea import normalize, signature_ok
 from adapters.omp import activity
 from controller.config import QA_CHECK, Access, Config
 from controller.engine import Engine
+from controller.release_api import add_release_routes
 from controller.report import report
 from controller.service import STALL_SECONDS
 from controller.store import Conflict, NotFound, Store, Task, task_key
@@ -61,7 +62,12 @@ def view(task: Task) -> dict[str, Any]:
 
 
 def create_app(
-    config: Config, store: Store, engine: Engine, webhook_secret: str, operators: dict[str, str]
+    config: Config,
+    store: Store,
+    engine: Engine,
+    webhook_secret: str,
+    operators: dict[str, str],
+    staging_token: str = "",
 ) -> FastAPI:
     """``operators`` maps a caller's name to the token they must send."""
     app = FastAPI(title="ForgeZ controller", docs_url=None, redoc_url=None, openapi_url=None)
@@ -169,6 +175,7 @@ def create_app(
             "access": config.operators[who].access,
             "project": config.project,
             "repo": config.repo,
+            "releases": config.release is not None,
         }
 
     @app.get("/version")
@@ -315,4 +322,5 @@ def create_app(
             "entries": [] if after is None else store.audit_after(after, AUDIT_PAGE),
         }
 
+    add_release_routes(app, engine.releases, need, staging_token)
     return app

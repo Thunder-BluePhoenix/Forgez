@@ -3,7 +3,7 @@ import type { Call, Check, Pull, Task, TaskDetail } from "@/lib/types";
 import { plural, qaReport, sentence, webUrl } from "@/lib/words";
 
 /** A result in words and a shape, so that it never depends on colour alone. */
-function Result({ state }: { state: string }) {
+export function Result({ state }: { state: string }) {
   const [look, word] = {
     met: ["good", "Met"],
     not_met: ["bad", "Not met"],
