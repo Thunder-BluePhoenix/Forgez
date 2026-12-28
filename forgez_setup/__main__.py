@@ -12,10 +12,16 @@ import httpx
 
 from controller.config import Config
 from forgez_setup import forge, host, settings
-from forgez_setup.host import PROJECT, SetupError, say, step
+from forgez_setup.host import COMMAND, PROJECT, SetupError, say, step
 
 LOGIN = host.STATE / ".forgez/openai"
-SERVICES = ["forgez-controller", "forgez-runner", "forgez-dashboard", "forgez-backup.timer"]
+SERVICES = [
+    "forgez-gitea.socket",
+    "forgez-controller",
+    "forgez-runner",
+    "forgez-dashboard",
+    "forgez-backup.timer",
+]
 
 
 def omp(*command: str) -> list[str]:
@@ -55,7 +61,7 @@ def controller_answers() -> bool:
 
 def load() -> Config:
     if not PROJECT.exists():
-        raise SetupError("ForgeZ is not set up on this machine yet. Run: sudo forgez setup")
+        raise SetupError(f"ForgeZ is not set up on this machine yet. Run: {COMMAND} setup")
     return settings.check_project(PROJECT.read_text())
 
 
@@ -88,14 +94,14 @@ def setup(ask: bool) -> None:
         text = PROJECT.read_text()
     else:
         text = settings.new_project((host.HOME / "project.yaml").read_text(), answers.owner)
-    text = settings.change_project(text, url, answers)
+    text = settings.change_project(text, forge.URL, answers)
     config = settings.check_project(text)
     host.write(PROJECT, text)
 
     with step("Gitea"):
         forge.start_gitea(address, url)
         forge.open_firewall(address)
-        forge.create_accounts(answers.owner, config.gitea.bot_user, url)
+        forge.create_accounts(answers.owner, config.gitea.bot_user)
     known = settings.read_env(settings.CONTROLLER_ENV)
     token = settings.read_env(settings.SETUP_ENV)["GITEA_TOKEN"]
     api = forge.Api(url, token)
@@ -121,10 +127,10 @@ def setup(ask: bool) -> None:
     if answers.try_models and not missing:
         healthy = try_models() and healthy
     say("\nForgeZ is running." if healthy else "\nForgeZ is set up, but see the problems above.")
-    say(f"  Dashboard: http://127.0.0.1:3000   Gitea: {url}")
-    say(f"  To see your password and token: sudo cat {settings.SIGN_IN}")
+    say(f"  Dashboard: http://localhost:3000   Gitea: {forge.URL}")
+    say(f"  To see your password and token: {COMMAND} sign-in")
     if missing:
-        say("  No task can run until each model has a key or sign-in: sudo forgez setup")
+        say(f"  No task can run until each model has a key or sign-in: {COMMAND} setup")
     if not healthy:
         raise SystemExit(1)
 
@@ -143,11 +149,11 @@ def check() -> bool:
 
     units = SERVICES + (["forgez-discord"] if config.discord else [])
     checks: list[tuple[str, Callable[[], bool], str]] = [
-        (unit, partial(host.active, unit), f"journalctl -u {unit} -n 50") for unit in units
+        (unit, partial(host.active, unit), f"{COMMAND} logs {unit}") for unit in units
     ]
     checks += [
-        ("Controller answers", controller_answers, "journalctl -u forgez-controller -n 50"),
-        ("Test runner is connected", runner, "journalctl -u forgez-runner -n 50"),
+        ("Controller answers", controller_answers, f"{COMMAND} logs forgez-controller"),
+        ("Test runner is connected", runner, f"{COMMAND} logs forgez-runner"),
         (
             "Agents' sandbox starts",
             host.sandbox_works,
@@ -178,16 +184,24 @@ def main() -> None:
     command = commands.add_parser("check", help="show what works and what does not")
     text = "also make one small paid call to each model"
     command.add_argument("--models", action="store_true", help=text)
+    commands.add_parser("sign-in", help="show your Gitea password and dashboard token")
+    command = commands.add_parser("logs", help="show the last messages of a service")
+    command.add_argument("unit", nargs="?", default="forgez-controller")
     args = parser.parse_args()
     try:
         if os.geteuid():
-            raise SetupError(f"run it as root: sudo forgez {args.command}")
+            raise SetupError(f"run it as root: {COMMAND} {args.command}")
         if args.command == "setup":
             setup(ask=not args.no_questions)
         elif args.command == "update":
             load()
             script = str(host.HOME / "install.sh")
             os.execv("/bin/sh", ["sh", script, "--no-questions"])
+        elif args.command == "sign-in":
+            load()
+            say(settings.SIGN_IN.read_text().strip())
+        elif args.command == "logs":
+            subprocess.run(["journalctl", "--no-pager", "-n", "50", "-u", args.unit])
         else:
             good = check()
             if args.models:

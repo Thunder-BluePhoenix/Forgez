@@ -17,13 +17,13 @@ import yaml
 
 from controller.config import QA_CHECK, Config
 from forgez_setup.host import (
+    ETC,
     HOME,
     SetupError,
     as_user,
     busy,
     create_user,
     run,
-    say,
     tree,
     works,
     write,
@@ -39,6 +39,9 @@ RUNNER_IMAGE = (
 )
 CONTAINER = "forgez-gitea"
 PORT = 3001
+# The address for people and the controller. See infra/host/forgez-gitea.service.
+URL = f"http://localhost:{PORT}"
+ADDRESS_ENV = ETC / "gitea.env"
 DATA = Path("/var/lib/forgez-gitea")
 RUNNER = Path("/usr/local/bin/gitea-runner")
 RUNNER_HOME = Path("/var/lib/forgez-runner")
@@ -55,10 +58,7 @@ EVENTS = [
 
 
 def address() -> str:
-    """Docker's own address on this machine.
-
-    The controller, a browser here and the CI containers can all reach it. Other machines cannot.
-    """
+    """Docker's own address on this machine. CI containers can reach it, other machines cannot."""
     format = "{{(index .IPAM.Config 0).Gateway}}"
     found = run("docker", "network", "inspect", "bridge", "--format", format).strip()
     if not re.fullmatch(r"[\d.]+", found):
@@ -67,10 +67,11 @@ def address() -> str:
 
 
 def start_gitea(host: str, url: str) -> None:
+    write(ADDRESS_ENV, f"GITEA_ADDRESS={host}:{PORT}\n")
     settings = {
         "server__HTTP_ADDR": host,
         "server__HTTP_PORT": str(PORT),
-        "server__ROOT_URL": f"{url}/",
+        "server__ROOT_URL": f"{URL}/",
         "server__DISABLE_SSH": "true",
         "security__INSTALL_LOCK": "true",
         "service__DISABLE_REGISTRATION": "true",
@@ -144,12 +145,12 @@ def _token(login: str, scopes: str) -> str:
     return _found(gitea("admin", "user", "generate-access-token", *options), r"\b([0-9a-f]{40})\b")
 
 
-def create_accounts(owner: str, bot: str, url: str) -> None:
+def create_accounts(owner: str, bot: str) -> None:
     """Create the owner's and the bot's account, and one token for each."""
     listed = {line.split()[1] for line in gitea("admin", "user", "list").splitlines()[1:]}
     if owner not in listed:
         password = _create(owner, "--admin")
-        write(SIGN_IN, f"Gitea\n  {url}\n  user: {owner}\n  password: {password}\n", 0o600)
+        write(SIGN_IN, f"Gitea\n  {URL}\n  user: {owner}\n  password: {password}\n", 0o600)
     if not read_env(SETUP_ENV).get("GITEA_TOKEN"):
         save_env(SETUP_ENV, GITEA_TOKEN=_token(owner, "all"))
     if bot not in listed:
@@ -306,6 +307,5 @@ def save_dashboard_token(token: str) -> None:
     """Add how to sign in to the dashboard, once."""
     present = SIGN_IN.read_text() if SIGN_IN.exists() else ""
     if "Dashboard" not in present:
-        text = f"{present}\nDashboard\n  http://127.0.0.1:3000\n  token: {token}\n"
+        text = f"{present}\nDashboard\n  http://localhost:3000\n  token: {token}\n"
         write(SIGN_IN, text.lstrip(), 0o600)
-        say(f"   ok your sign-in details are in {SIGN_IN}")

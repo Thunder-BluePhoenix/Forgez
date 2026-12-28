@@ -34,7 +34,13 @@ OMP_BUILDS = {
 }
 MIN_DISK_GB = 25
 MIN_MEMORY_GB = 6
-PORTS = {3000: "forgez-dashboard", 8080: "forgez-controller"}
+PORTS = {
+    3000: "forgez-dashboard",
+    3001: "forgez-gitea.socket",
+    8080: "forgez-controller",
+}
+# What a person types. The installers for macOS and Windows set it, because it needs no sudo there.
+COMMAND = os.environ.get("FORGEZ_COMMAND", "sudo forgez")
 
 
 class SetupError(Exception):
@@ -122,7 +128,7 @@ def busy(address: str, port: int) -> bool:
 def preflight(first: bool) -> None:
     """Refuse a machine that cannot work before anything on it is changed."""
     if os.geteuid():
-        raise SetupError("run it as root: sudo forgez setup")
+        raise SetupError(f"run it as root: {COMMAND} setup")
     if platform.machine() not in OMP_BUILDS:
         raise SetupError(f"there is no build of the agent runner for {platform.machine()}")
     version = run("systemctl", "--version").split()[1]
@@ -148,7 +154,9 @@ def install_packages() -> None:
     if not shutil.which("docker"):  # never replace a Docker that came from elsewhere
         packages += ["docker.io", "docker-buildx"]
     env = {"DEBIAN_FRONTEND": "noninteractive"}
-    run("apt-get", "install", "-y", "--no-install-recommends", *packages, env=env)
+    # A new machine may still be installing its first updates.
+    options = ["-y", "--no-install-recommends", "-o", "DPkg::Lock::Timeout=600"]
+    run("apt-get", "install", *options, *packages, env=env)
     run("systemctl", "enable", "--now", "docker")
     node = run("node", "--version").strip()
     if int(node.lstrip("v").split(".")[0]) < 22:
@@ -226,7 +234,8 @@ def build_dashboard() -> None:
 
 
 def install_units() -> None:
-    for unit in (*HOME.glob("infra/host/*.service"), *HOME.glob("infra/host/*.timer")):
+    kinds = ("service", "socket", "timer")
+    for unit in (unit for kind in kinds for unit in HOME.glob(f"infra/host/*.{kind}")):
         write(UNITS / unit.name, unit.read_text())
     run("systemctl", "daemon-reload")
 

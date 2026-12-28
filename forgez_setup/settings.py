@@ -14,7 +14,7 @@ import httpx
 import yaml
 
 from controller.config import Config
-from forgez_setup.host import ETC, PROJECT, STATE, SetupError, say, write
+from forgez_setup.host import COMMAND, ETC, PROJECT, STATE, SetupError, say, write
 
 CONTROLLER_ENV = ETC / "controller.env"
 DISCORD_ENV = ETC / "discord.env"
@@ -161,8 +161,9 @@ def collect(interactive: bool) -> Answers:
                 raise SetupError("a model key in the environment does not look like a key")
         return answers
 
-    say("\nA few questions first. You can skip any key and add it later with: sudo forgez setup\n")
-    suggestion = os.environ.get("SUDO_USER", "")
+    say(f"\nA few questions first. You can skip any key and add it later with: {COMMAND} setup\n")
+    login_name = re.sub(r"[^a-z0-9]", "", os.environ.get("SUDO_USER", "").lower())
+    suggestion = login_name if OWNER.fullmatch(login_name) else ""
     while not OWNER.fullmatch(owner):
         owner = ask("Your name, for signing in (small letters and digits)", suggestion)
     answers = Answers(owner, known=known)
