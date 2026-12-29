@@ -1,0 +1,16 @@
+# The staging container has no way to this machine's own ports. It gets this one socket, which
+# leads to the controller of its project and nowhere else.
+[Unit]
+Description=Pass the staging container of %i on to its controller
+Requires=forgez-staging-link@%i.socket
+After=forgez-staging-link@%i.socket
+
+[Service]
+EnvironmentFile=/etc/forgez/staging/%i/link.env
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd ${CONTROLLER_ADDRESS}
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes

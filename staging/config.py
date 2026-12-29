@@ -24,6 +24,8 @@ class Source(Strict):
 
 class StagingConfig(Strict):
     controller_url: str = Field(pattern=r"^https?://")
+    # Reach the controller through this Unix socket, for a service that cannot see its port.
+    controller_socket: Path | None = None
     token_env: str = "FORGEZ_STAGING_TOKEN"
     gitea: Source
     data_dir: Path

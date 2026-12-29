@@ -1,0 +1,8 @@
+[Unit]
+Description=The controller of %i, for its staging container
+
+[Socket]
+ListenStream=/run/forgez/staging/%i/controller.sock
+
+[Install]
+WantedBy=sockets.target

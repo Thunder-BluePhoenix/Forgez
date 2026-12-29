@@ -146,6 +146,24 @@ class Deployment:
             self.result.reason = f"{sha[:10]} is on staging and passed every check there"
         return self.result
 
+    def rebuild(self) -> None:
+        """Put the deployed code into a new Bench, which may have a newer Frappe, and migrate."""
+        self.log.parent.mkdir(exist_ok=True)
+        site = self.config.bench / "sites" / self.config.site / "site_config.json"
+        closed = json.loads(site.read_text()).get("maintenance_mode")
+        try:
+            if self.record.exists():
+                sha = json.loads(self.record.read_text())["sha"]
+                self._unpack(self._artifact(sha), self.code)
+                self._list_app()
+                self._prepare()
+            self._bench("--site", self.config.site, "migrate")
+        except BaseException:
+            self._maintenance("on")
+            raise
+        if not closed:  # it was closed after a failed deployment, which a person has to look at
+            self._maintenance("off")
+
     # Before anything changes
 
     def _check_source(self, sha: str) -> None:
@@ -166,9 +184,12 @@ class Deployment:
                     " and a database cannot migrate backwards"
                 )
 
+    def _artifact(self, sha: str) -> Path:
+        return self.data / "artifacts" / f"{self.config.app}-{sha}.tar"
+
     def _make_artifact(self, sha: str) -> Path:
         """The commit as one file. The same commit always gives the same bytes."""
-        final = self.data / "artifacts" / f"{self.config.app}-{sha}.tar"
+        final = self._artifact(sha)
         fresh = final.with_suffix(".partial")
         self.workspace.archive(sha, fresh)
         digest = _digest(fresh)
@@ -214,14 +235,12 @@ class Deployment:
         apps = listed.read_text()
         with tempfile.TemporaryDirectory(dir=self.data, prefix=".new-") as scratch:
             fresh = Path(scratch, self.config.app)
-            with tarfile.open(artifact) as tar:
-                tar.extractall(fresh, filter="data")
+            self._unpack(artifact, fresh)
             if old:
                 shutil.move(self.code, old)
             try:
                 shutil.move(fresh, self.code)
-                if self.config.app not in apps.split():
-                    listed.write_text(f"{apps.rstrip()}\n{self.config.app}\n")
+                self._list_app()
                 self._prepare()
             except Failed as error:
                 shutil.rmtree(self.code)
@@ -235,6 +254,17 @@ class Deployment:
                     raise Failed(f"{error}. Then the old version failed too: {again}") from again
                 raise _PutBack(str(error)) from error
         return old
+
+    @staticmethod
+    def _unpack(artifact: Path, target: Path) -> None:
+        with tarfile.open(artifact) as tar:
+            tar.extractall(target, filter="data")
+
+    def _list_app(self) -> None:
+        listed = self.config.bench / "sites/apps.txt"
+        apps = listed.read_text()
+        if self.config.app not in apps.split():
+            listed.write_text(f"{apps.rstrip()}\n{self.config.app}\n")
 
     def _prepare(self) -> None:
         # "bench setup requirements" does the same, but only for code that is a Git clone.

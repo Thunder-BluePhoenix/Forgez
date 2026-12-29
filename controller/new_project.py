@@ -26,6 +26,7 @@ FIRST_PORT = 8080
 # It becomes part of a user name, which Linux limits to 32 characters.
 NAME = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 MAX_NAME = 24
+RESERVED = {"gitea", "runner", "staging"}  # ForgeZ has users and services with these names
 
 HEADER = """\
 # Made from {source}. The project.yaml in the ForgeZ repository explains each setting.
@@ -110,9 +111,44 @@ def new_secrets(config: Config, known: dict[str, str], port: int) -> dict[str, s
     }
 
 
-def new_app(package: str, target: Path) -> None:
+def name_ok(name: str) -> bool:
+    return bool(NAME.fullmatch(name)) and len(name) <= MAX_NAME and name not in RESERVED
+
+
+def write_project(
+    name: str,
+    repo: str,
+    source: Path,
+    into: Path,
+    port: int,
+    branch: str = "main",
+    monthly: float | None = None,
+) -> tuple[Config, dict[str, str]]:
+    """Write the config and the secrets of a project to a new directory in ``into``."""
+    base = yaml.safe_load(source.read_text())
+    Config.model_validate(base)
+    made = new_config(base, source, name, repo, branch, monthly)
+    config = Config.model_validate(made)
+    values = new_secrets(config, read_env(source.parent / ENV_NAME), port)
+    folder = into / name
+    folder.mkdir(parents=True)
+    text = HEADER.format(source=source) + yaml.safe_dump(made, sort_keys=False)
+    (folder / CONFIG_NAME).write_text(text)
+    env = folder / ENV_NAME
+    with os.fdopen(os.open(env, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+        out.writelines(f"{key}={value}\n" for key, value in values.items())
+    return config, values
+
+
+def new_app(
+    package: str,
+    target: Path,
+    branch: str = "main",
+    erpnext: bool = False,
+    template: Path = TEMPLATE,
+) -> None:
     """The Frappe template, renamed. It has the CI workflow and the rules for agents."""
-    if not TEMPLATE.is_dir():
+    if not template.is_dir():
         raise SystemExit("run this from a clone of ForgeZ, which has the templates")
     title = package.replace("_", " ").title()
     words = (
@@ -124,7 +160,7 @@ def new_app(package: str, target: Path) -> None:
         ("Forge Pilot", title),
         ("forge_pilot", package),
     )
-    shutil.copytree(TEMPLATE, target, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(template, target, ignore=shutil.ignore_patterns("__pycache__"))
     for path in sorted(target.rglob("*"), reverse=True):  # what is inside a directory comes first
         if path.is_file():
             text = path.read_text()
@@ -133,6 +169,11 @@ def new_app(package: str, target: Path) -> None:
             path.write_text(text)
         if path.name == "forge_pilot":
             path.rename(path.with_name(package))
+    workflow = target / ".gitea/workflows/bench.yml"
+    workflow.write_text(workflow.read_text().replace("branches: [main]", f"branches: [{branch}]"))
+    if erpnext:
+        with (target / package / "hooks.py").open("a") as hooks:
+            hooks.write('required_apps = ["erpnext"]\n')
 
 
 def main() -> None:
@@ -146,31 +187,29 @@ def main() -> None:
     parser.add_argument("--monthly-budget", type=float, metavar="USD")
     parser.add_argument("--app", type=Path, help="also write a new Frappe app to this directory")
     args = parser.parse_args()
-    if not NAME.fullmatch(args.name) or len(args.name) > MAX_NAME:
-        parser.error(f"a name has up to {MAX_NAME} small letters, digits and single hyphens")
+    if not name_ok(args.name):
+        parser.error(
+            f"a name has up to {MAX_NAME} small letters, digits and single hyphens,"
+            f" and is none of: {', '.join(sorted(RESERVED))}"
+        )
     folder: Path = args.into / args.name
     for path in (folder, args.app):
         if path and path.exists():
             parser.error(f"{path} exists already, and nothing was changed")
 
     with configuring():
-        base = yaml.safe_load(args.source.read_text())
-        Config.model_validate(base)
-        made = new_config(
-            base, args.source, args.name, args.repo, args.base_branch, args.monthly_budget
-        )
-        config = Config.model_validate(made)
-        known = read_env(args.source.parent / ENV_NAME)
         port = args.port or next_port(args.into)
-        values = new_secrets(config, known, port)
+        config, values = write_project(
+            args.name,
+            args.repo,
+            args.source,
+            args.into,
+            port,
+            args.base_branch,
+            args.monthly_budget,
+        )
         if args.app:
-            new_app(args.name.replace("-", "_"), args.app)
-        folder.mkdir(parents=True)
-        text = HEADER.format(source=args.source) + yaml.safe_dump(made, sort_keys=False)
-        (folder / CONFIG_NAME).write_text(text)
-        env = folder / ENV_NAME
-        with os.fdopen(os.open(env, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
-            out.writelines(f"{key}={value}\n" for key, value in values.items())
+            new_app(args.name.replace("-", "_"), args.app, args.base_branch)
 
     logins = any(profile.agent_dir for profile in config.used_models.values())
     print(
@@ -181,7 +220,7 @@ def main() -> None:
             repo=config.repo,
             branch=config.base_branch,
             port=port,
-            env=env,
+            env=folder / ENV_NAME,
             missing=", ".join(key for key, value in values.items() if not value),
             logins="   Sign in to the models that use a subscription, as this user.\n"
             if logins

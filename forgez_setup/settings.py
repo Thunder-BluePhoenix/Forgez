@@ -14,6 +14,8 @@ import httpx
 import yaml
 
 from controller.config import Config
+from controller.new_project import read_env
+from forgez_setup import host
 from forgez_setup.host import COMMAND, ETC, PROJECT, STATE, SetupError, say, write
 
 CONTROLLER_ENV = ETC / "controller.env"
@@ -28,6 +30,7 @@ CHANNEL = re.compile(r"https://(?:\w+\.)?discord\.com/channels/(\d+)/(\d+)/?")
 DISCORD_API = "https://discord.com/api/v10"
 # View Channels, Send Messages, Attach Files, Create Public Threads, Send Messages in Threads
 PERMISSIONS = 309237681152
+STAGING_MEMORY_GB = 7.5
 OPENAI_ROLES = ("lead", "test_writer", "qa")
 
 
@@ -48,15 +51,9 @@ class Answers:
     chatgpt: bool = False
     discord: Discord | None = None
     try_models: bool = False
+    staging: bool = False
     # Who may sign in already, so that a second run changes nothing for them.
     known: dict[str, str] = field(default_factory=dict)
-
-
-def read_env(path: Path) -> dict[str, str]:
-    if not path.exists():
-        return {}
-    lines = (line.partition("=") for line in path.read_text().splitlines())
-    return {name: value for name, sep, value in lines if sep and not name.startswith("#")}
 
 
 def save_env(path: Path, **values: str) -> None:
@@ -141,7 +138,17 @@ def ask_discord(http: httpx.Client) -> Discord | None:
             return Discord(token, guild, channel, int(roles[int(choice) - 1]["id"]), int(user))
 
 
-def collect(interactive: bool) -> Answers:
+def connect_discord() -> Discord | None:
+    agent = {"User-Agent": "DiscordBot (ForgeZ setup, 1.0)"}
+    with httpx.Client(headers=agent, timeout=20) as http:
+        try:
+            return ask_discord(http)
+        except httpx.HTTPError as error:
+            say(f"Discord did not answer as expected, so it is left out for now: {error}")
+            return None
+
+
+def collect(interactive: bool, has_staging: bool) -> Answers:
     """Ask everything at the start, so that nobody has to wait for a question."""
     known = read_env(CONTROLLER_ENV)
     before = read_env(SETUP_ENV)
@@ -179,14 +186,18 @@ def collect(interactive: bool) -> Answers:
 
     has = "is set up already. Change it" if DISCORD_ENV.exists() else "is optional. Connect it now"
     if ask_yes(f"\nDiscord {has}?", False):
-        agent = {"User-Agent": "DiscordBot (ForgeZ setup, 1.0)"}
-        with httpx.Client(headers=agent, timeout=20) as http:
-            try:
-                answers.discord = ask_discord(http)
-            except httpx.HTTPError as error:
-                say(f"Discord did not answer as expected, so it is left out for now: {error}")
+        answers.discord = connect_discord()
+    if not has_staging:
+        answers.staging = ask_staging()
     answers.try_models = ask_yes("\nMake one small paid call to each model at the end?", True)
     return answers
+
+
+def ask_staging() -> bool:
+    say("\nA staging site is a Frappe site of your own on this machine. Each change that you merge")
+    say("is installed there, so that you can try it before you approve it. It needs about")
+    say("1 GB of memory, and more while it installs a change.")
+    return ask_yes("Set one up?", host.memory_gb() >= STAGING_MEMORY_GB)
 
 
 def save_secrets(answers: Answers) -> None:
@@ -237,31 +248,37 @@ def change_project(text: str, url: str, answers: Answers) -> str:
             pattern = rf"^  {role}: openai-(?:subscription|key)\b"
             text = re.sub(pattern, f"  {role}: {profile}", text, flags=re.MULTILINE)
     if answers.discord:
-        found = answers.discord
-        block = (
-            f"discord:\n  guild_id: {found.guild}\n  channel_id: {found.channel}\n"
-            f"  role_id: {found.role}\n  users:\n    {found.user}: {answers.owner}\n"
-            "  controller_url: http://127.0.0.1:8080\n"
-        )
-        if re.search(r"^discord:", text, re.MULTILINE):
-            text = _swap(r"^discord:.*\n(?: .*\n)*", block, text)
-        else:
-            text = _swap(
-                r"^# Uncomment to use the Discord bridge.*\n# discord:\n(?:#   .*\n)*", block, text
-            )
+        text = set_section(text, "discord", discord_block(answers.discord, answers.owner, 8080))
     return text
 
 
-def check_project(text: str) -> Config:
+def discord_block(found: Discord, owner: str, port: int) -> str:
+    return (
+        f"discord:\n  guild_id: {found.guild}\n  channel_id: {found.channel}\n"
+        f"  role_id: {found.role}\n  users:\n    {found.user}: {owner}\n"
+        f"  controller_url: http://127.0.0.1:{port}\n"
+    )
+
+
+def set_section(text: str, name: str, block: str) -> str:
+    """Put a section in the place of the present one or of the example, or at the end."""
+    present = rf"^{name}:.*\n(?: .*\n)*"
+    example = rf"^# Uncomment .*\n(?:# .*\n)*?# {name}:.*\n(?:#   .*\n)*"
+    for pattern in (present, example):
+        if re.search(pattern, text, re.MULTILINE):
+            return _swap(pattern, block, text)
+    return f"{text.rstrip()}\n\n{block}"
+
+
+def check_project(text: str, file: Path = PROJECT) -> Config:
     try:
         return Config.model_validate(yaml.safe_load(text))
     except (ValueError, yaml.YAMLError) as error:
-        raise SetupError(f"{PROJECT} is not valid: {error}") from None
+        raise SetupError(f"{file} is not valid: {error}") from None
 
 
-def missing_models(config: Config, signed_in: bool) -> list[str]:
+def missing_models(config: Config, known: dict[str, str], signed_in: bool) -> list[str]:
     """The models in use that still have no key or login."""
-    known = read_env(CONTROLLER_ENV)
     missing = []
     for profile in config.used_models.values():
         if profile.credential_env:

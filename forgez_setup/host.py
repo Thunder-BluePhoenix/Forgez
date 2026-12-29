@@ -125,6 +125,10 @@ def busy(address: str, port: int) -> bool:
     return False
 
 
+def memory_gb() -> float:
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9
+
+
 def preflight(first: bool) -> None:
     """Refuse a machine that cannot work before anything on it is changed."""
     if os.geteuid():
@@ -139,7 +143,7 @@ def preflight(first: bool) -> None:
     free = shutil.disk_usage("/var").free / 1e9
     if free < MIN_DISK_GB:
         raise SetupError(f"/var has {free:.0f} GB free, and ForgeZ needs {MIN_DISK_GB} GB")
-    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9
+    memory = memory_gb()
     if memory < MIN_MEMORY_GB:
         say(f"Warning: {memory:.0f} GB of memory. One test job alone may use 4 GB.")
     if platform.machine() != "x86_64":
@@ -240,9 +244,13 @@ def install_units() -> None:
     run("systemctl", "daemon-reload")
 
 
-def restart_projects() -> None:
-    """Give the other projects on this machine the new code too, if they are running."""
-    kinds = [f"forgez-{kind}@*.service" for kind in ("controller", "discord")]
+def restart_running(names: list[str]) -> None:
+    """Give projects that were set up by hand the new code too, if they are running."""
+    if not names:
+        return
+    kinds = [
+        f"forgez-{kind}@{name}.service" for kind in ("controller", "discord") for name in names
+    ]
     listed = run("systemctl", "list-units", "--state=active", "--plain", "--no-legend", *kinds)
     for line in listed.splitlines():
         run("systemctl", "restart", line.split()[0])

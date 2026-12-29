@@ -48,6 +48,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="staging", description="ForgeZ staging service")
     parser.add_argument("--config", type=Path, default=Path("staging.yaml"))
     parser.add_argument("--check", action="store_true", help="test the setup, change nothing, exit")
+    text = "put the deployed version into a new Bench that has the same site, then exit"
+    parser.add_argument("--rebuild", action="store_true", help=text)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -59,11 +61,13 @@ def main() -> None:
         config.data_dir.chmod(0o700)
 
     source = config.gitea
+    socket = config.controller_socket
     controller = httpx.Client(
         base_url=config.controller_url,
         headers={"Authorization": f"Bearer {token}"},
         timeout=30,
         trust_env=False,
+        transport=httpx.HTTPTransport(uds=str(socket)) if socket else None,
     )
     gitea = GiteaClient(source.url, source.repo, gitea_token)
     workspace = Workspace(config.data_dir / "mirror.git", gitea.clone_url, source.user, gitea_token)
@@ -75,6 +79,12 @@ def main() -> None:
     if args.check:
         trial = Deployment(config, gitea, workspace, "check", lambda *_: None)
         raise SystemExit(0 if check(controller, trial) else 1)
+    if args.rebuild:
+        try:
+            Deployment(config, gitea, workspace, "rebuild", lambda *_: None).rebuild()
+        except (Failed, OSError) as error:
+            raise SystemExit(f"{error}. The site stays in maintenance mode") from None
+        return
     service = Service(config.data_dir, controller, deploy)
     # A deployment that already changes the site goes on to its end.
     signal.signal(signal.SIGTERM, lambda *_: service.stop.set())

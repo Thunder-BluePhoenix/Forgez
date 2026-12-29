@@ -1,0 +1,22 @@
+# A staging site in one container: the Bench image that CI uses, plus a web server, a process
+# supervisor and the staging service. "forgez setup" and "forgez project add" build and run it.
+# By hand, from the root of the repository:
+#   docker build -t forgez-staging:frappe -f infra/staging/site/Containerfile .
+ARG BENCH=forge-bench:v16.68.0
+FROM ${BENCH}
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends nginx-light supervisor \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /srv/forgez
+COPY pyproject.toml .
+RUN python3 -m venv .venv \
+ && python3 -c 'import tomllib; print(*tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"], sep="\n")' > requirements.txt \
+ && .venv/bin/pip install --no-cache-dir -r requirements.txt
+COPY adapters adapters
+COPY controller controller
+COPY staging staging
+COPY infra/staging/site/ /opt/forgez/site/
+
+CMD ["/opt/forgez/site/start.sh"]

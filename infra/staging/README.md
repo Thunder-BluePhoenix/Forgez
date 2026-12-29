@@ -31,7 +31,45 @@ Decide in the dashboard under **Releases**, with the button in Discord or `/forg
 - **Agents** have none of these credentials.
 - **Production** is up to you. See [After the approval](#after-the-approval).
 
-## Set up
+## One command
+
+On a machine that the [one-command setup](../../README.md#one-command) made, this prepares everything,
+with a new site:
+
+```sh
+sudo forgez setup --staging                  # for the first product
+sudo forgez project add adhyayan --staging   # for a new or present other one
+```
+
+The site is at `http://localhost:3100`, or 3101 for the second product and so on. `forgez sign-in` shows
+its password. From then on, **each merge by a listed reviewer is installed there**.
+
+The site is a whole Bench in a container, `forgez-staging-NAME`, with its own database, web server and
+background jobs. It is made from the image that CI uses, so both have the same Frappe and ERPNext. It
+sends no emails, and the setup wizard is already filled in with a made-up company.
+
+| What | Where |
+| --- | --- |
+| The site, its database, backups, artifacts and logs | `/var/lib/forgez-staging-sites/NAME/` |
+| Settings and tokens | `/etc/forgez/staging/NAME/`. Your `smoke_paths` and limits in `staging.yaml` stay |
+| What runs in it | `docker exec forgez-staging-NAME supervisorctl status` |
+| Its messages | `forgez logs forgez-staging-NAME` |
+
+- **What merged code can reach there:** the site, the network, Gitea's sign-in page and, through one
+  socket, its own project's controller. It cannot reach other projects, or files of this machine.
+- **After an update of ForgeZ or Frappe,** `forgez update` makes a new container, installs the deployed
+  version of the app in it and migrates the site. The data stays. If that fails, the site stays in
+  maintenance mode, and `forgez logs forgez-staging-NAME` says why.
+- **It is not in the daily backup.** Its own backup before each deployment is on the same disk.
+- **To remove it,** delete `release` from the project's `project.yaml` and restart its controller. Then
+  run this, and delete the two directories in the table:
+
+  ```sh
+  docker rm -f forgez-staging-NAME && docker network rm forgez-staging-NAME
+  systemctl disable --now forgez-staging-link@NAME.socket
+  ```
+
+## Set up by hand
 
 You need a Bench with one site that is only for staging, with the same Frappe and ERPNext versions as
 the CI image. It can be on another machine than ForgeZ. Use made-up or cleaned data in it, because
@@ -114,8 +152,16 @@ To go back to the data from before, on the staging machine:
 bench --site staging.example.com --force restore /var/lib/forgez-staging/backups/R-012-.../...-database.sql.gz
 ```
 
-It asks for the password of the database administrator, and needs the program `file` (`apt install
-file`). It throws away everything that was entered on staging after that backup. It restores the
+If the one command made the site, run this in the container instead:
+
+```sh
+docker exec -it forgez-staging-NAME bash
+mariadb -e 'DROP DATABASE staging; CREATE DATABASE staging'
+zcat /data/service/backups/R-012-.../...-database.sql.gz | mariadb staging
+```
+
+The first way asks for the password of the database administrator, and needs the program `file` (`apt install
+file`). Both throw away everything that was entered on staging after that backup. They restore the
 database only: the backup does not hold uploaded files, and the code and maintenance mode stay as they
 are until the next deployment.
 

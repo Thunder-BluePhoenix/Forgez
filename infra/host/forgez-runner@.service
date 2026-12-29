@@ -1,0 +1,31 @@
+[Unit]
+Description=ForgeZ test runner (Gitea Runner) for %i
+Documentation=https://github.com/Thunder-BluePhoenix/Forgez/blob/main/infra/bench/README.md
+Wants=network-online.target
+After=network-online.target docker.service
+StartLimitIntervalSec=0
+
+[Service]
+# All runners share a user. It starts the job containers, so it may use Docker. The jobs may not.
+User=forgez-runner
+SupplementaryGroups=docker
+WorkingDirectory=/var/lib/forgez-runners/%i
+Environment=HOME=/var/lib/forgez-runners/%i
+EnvironmentFile=/etc/forgez/projects/%i/setup.env
+ExecStart=/usr/local/bin/gitea-runner daemon --config /opt/forgez/infra/bench/${FORGEZ_RUNNER_CONFIG}
+StateDirectory=forgez-runners/%i
+StateDirectoryMode=0700
+UMask=0077
+
+Restart=always
+RestartSec=5
+RestartSteps=6
+RestartMaxDelaySec=5min
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
