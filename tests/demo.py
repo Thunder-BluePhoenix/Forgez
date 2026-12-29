@@ -44,9 +44,22 @@ def paid(step: Step, cost: float, tokens: int, minutes: float, factory: Factory)
     return run
 
 
+def with_choice(config: Config) -> Config:
+    """Two models for the developer, and a subscription for the others."""
+    data = config.model_dump()
+    for name in ("gpt", "lead", "qa"):
+        data["models"][name]["billing"] = "subscription"
+    data["models"]["coder-small"] = {"model": "anthropic/developer-small"}
+    developer = {"fallback": ["coder-small"], "choose": "results"}
+    data["routing"] = {"roles": {"developer": developer}}
+    return Config.model_validate(data)
+
+
 class Demo:
     def __init__(self, folder: Path) -> None:
         self.factory = Factory(folder)
+        self.factory.config = with_choice(self.factory.config)
+        self.factory.restart()
         self.factory.clock.now = time.time() - 9 * 3600
 
     def add(self, title: str, requirement: str, *acceptance: str) -> int:

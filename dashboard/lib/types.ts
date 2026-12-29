@@ -131,6 +131,34 @@ export type Report = {
   models: Record<string, Used>;
 };
 
+/** What one model did in one role. Only what is paid by use counts as billed. */
+export type ModelRecord = {
+  profile: string;
+  model: string;
+  approved: boolean;
+  billing: "api" | "subscription" | "local" | null;
+  resting: boolean;
+  runs: number;
+  good: number;
+  bad: number;
+  unavailable: number;
+  cost_usd: number;
+  billed_usd: number;
+  billed_per_good_usd: number | null;
+};
+
+export type Models = {
+  window_days: number;
+  min_results: number;
+  roles: {
+    role: string;
+    choose: "order" | "results";
+    next: string;
+    why: string;
+    models: ModelRecord[];
+  }[];
+};
+
 export type Metrics = {
   queue: { ready: number; oldest_age: number; held_back_by: Record<string, string> };
   leases: { task: string; expires_in: number; age: number }[];
