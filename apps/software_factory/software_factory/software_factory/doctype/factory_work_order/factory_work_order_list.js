@@ -1,6 +1,7 @@
 frappe.listview_settings["Factory Work Order"] = {
-	hide_name_column: false,
+	add_fields: ["state"],
 	get_indicator(doc) {
+		if (!doc.state) return;
 		const colour =
 			{
 				DRAFT: "yellow",
@@ -10,6 +11,9 @@ frappe.listview_settings["Factory Work Order"] = {
 				MERGED: "green",
 				CANCELLED: "gray",
 			}[doc.state] || "blue";
-		return [__(frappe.unscrub(doc.state.toLowerCase())), colour, `state,=,${doc.state}`];
+		const label = frappe
+			.unscrub(doc.state.toLowerCase())
+			.replace(/\b(Ci|Pr)\b/, (short) => short.toUpperCase());
+		return [__(label), colour, `state,=,${doc.state}`];
 	},
 };

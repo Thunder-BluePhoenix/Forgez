@@ -75,11 +75,17 @@ if (!forgez.ready) {
 			<thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
 	};
 
-	forgez.state = (state) => __(frappe.unscrub(String(state).toLowerCase()));
+	forgez.state = (state) =>
+		__(
+			frappe
+				.unscrub(String(state).toLowerCase())
+				.replace(/\b(Ci|Pr)\b/, (short) => short.toUpperCase())
+		);
 
 	// Project
 
 	frappe.ui.form.on("Factory Project", {
+		after_save: (frm) => forgez.follow(frm),
 		refresh(frm) {
 			if (frm.is_new()) return;
 			const who = frm.doc.__onload?.signed_in;
@@ -193,6 +199,7 @@ if (!forgez.ready) {
 				{
 					fieldname: "criteria",
 					fieldtype: "MultiCheck",
+					sort_options: false,
 					label: __("Criteria it must meet"),
 					options: frm.doc.criteria.map((row, i) => ({
 						label: text(row.criterion),

@@ -87,7 +87,6 @@
    "fieldtype": "Select",
    "label": "State",
    "options": "DRAFT\nAPPROVED\nQUEUED\nRUNNING\nPR_OPEN\nRED_PENDING\nCI_PENDING\nFIX_REQUIRED\nREVIEW_PENDING\nCHANGES_REQUESTED\nMERGED\nBLOCKED\nESCALATED\nCANCELLED",
-   "in_list_view": 1,
    "in_standard_filter": 1,
    "read_only": 1
   },

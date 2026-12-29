@@ -132,7 +132,7 @@ def audit_event(entry: Row) -> Row:
         "revision": entry["revision"],
         "head_sha": entry["head_sha"] or "",
         "reason": entry["reason"],
-        "handoff": entry["handoff"] or "",
+        "handoff": entry["handoff"],
     }
 
 

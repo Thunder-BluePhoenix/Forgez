@@ -41,6 +41,7 @@ def enqueue(project: str) -> None:
         queue="short",
         job_id=f"forgez-sync-{project}",
         deduplicate=True,
+        enqueue_after_commit=True,
     )
 
 

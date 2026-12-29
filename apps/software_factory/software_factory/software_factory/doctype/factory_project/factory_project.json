@@ -10,12 +10,6 @@
   "enabled",
   "c1",
   "customer",
-  "connection",
-  "controller_url",
-  "c2",
-  "reader_token",
-  "notes_section",
-  "notes",
   "status",
   "state",
   "stop_reason",
@@ -25,7 +19,13 @@
   "month_budget_usd",
   "last_synced_at",
   "last_error",
-  "version"
+  "version",
+  "connection",
+  "controller_url",
+  "c2",
+  "reader_token",
+  "notes_section",
+  "notes"
  ],
  "fields": [
   {
@@ -54,42 +54,9 @@
    "in_list_view": 1
   },
   {
-   "fieldname": "connection",
-   "fieldtype": "Section Break",
-   "label": "Connection"
-  },
-  {
-   "fieldname": "controller_url",
-   "fieldtype": "Data",
-   "label": "Controller address",
-   "reqd": 1,
-   "length": 255,
-   "description": "The site's server must reach it. Use https unless both run on one machine."
-  },
-  {
-   "fieldname": "c2",
-   "fieldtype": "Column Break"
-  },
-  {
-   "fieldname": "reader_token",
-   "fieldtype": "Password",
-   "label": "Reader token",
-   "reqd": 1,
-   "description": "The token of an operator with <code>access: read</code>. It keeps these pages current."
-  },
-  {
-   "fieldname": "notes_section",
-   "fieldtype": "Section Break",
-   "label": "Notes"
-  },
-  {
-   "fieldname": "notes",
-   "fieldtype": "Text Editor",
-   "label": "Notes"
-  },
-  {
    "fieldname": "status",
    "fieldtype": "Section Break",
+   "depends_on": "last_synced_at",
    "label": "As ForgeZ reports it"
   },
   {
@@ -156,6 +123,39 @@
    "label": "Version",
    "hidden": 1,
    "read_only": 1
+  },
+  {
+   "fieldname": "connection",
+   "fieldtype": "Section Break",
+   "label": "Connection"
+  },
+  {
+   "fieldname": "controller_url",
+   "fieldtype": "Data",
+   "label": "Controller address",
+   "reqd": 1,
+   "length": 255,
+   "description": "The site's server must reach it. Use https unless both run on one machine."
+  },
+  {
+   "fieldname": "c2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "reader_token",
+   "fieldtype": "Password",
+   "label": "Reader token",
+   "reqd": 1,
+   "description": "The token of an operator with <code>access: read</code>. It keeps these pages current."
+  },
+  {
+   "fieldname": "notes_section",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Small Text",
+   "label": "Notes"
   }
  ],
  "links": [
