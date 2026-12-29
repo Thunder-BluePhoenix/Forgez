@@ -1,0 +1,17 @@
+# Gitea listens on Docker's address, where CI containers reach it. This also puts it on
+# localhost, so that its links work here, through an SSH tunnel, and on the Mac or Windows
+# machine that this one runs in.
+[Unit]
+Description=Pass localhost:3001 on to Gitea
+Requires=forgez-gitea.socket
+After=forgez-gitea.socket docker.service
+
+[Service]
+EnvironmentFile=/etc/forgez/gitea.env
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd ${GITEA_ADDRESS}
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes

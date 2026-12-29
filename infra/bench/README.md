@@ -17,6 +17,8 @@ it.
 
 ## Set up
 
+The [one-command setup](../../README.md#one-command) does this for a single machine. By hand:
+
 Use a Linux machine that holds nothing a job must not reach, with Docker and Gitea Runner.
 
 1. Build the image. It takes a few minutes and about 7 GB.
