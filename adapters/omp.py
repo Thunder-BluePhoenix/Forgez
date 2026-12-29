@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -29,6 +30,8 @@ EXIT_COST_CAP = 3
 # What a provider answers when the fault is in the request. Any other error means that this
 # model cannot be used now: a refused key, a spent quota, an outage.
 REQUEST_FAULTS = {400, 413, 422}
+SPENT = re.compile(r"spent \$(\d+(?:\.\d+)?)")
+CHARS_PER_TOKEN = 4
 EXTRA_CA = "NODE_EXTRA_CA_CERTS"
 ETC_FILES = (
     "/etc/alternatives",
@@ -95,6 +98,9 @@ class _Transcript:
     # Set while the provider's errors are the last thing seen, although OMP may still retry.
     provider_error: str = ""
     failing_since: float = 0.0
+    # The highest price of one token so far, to price what OMP does not itemize.
+    prompt_price: float = 0.0
+    output_price: float = 0.0
 
     def usage(self) -> dict[str, Any]:
         return {
@@ -114,6 +120,12 @@ class _Transcript:
             self.ended = event.get("isTerminal", True)
         if event.get("type") == "message_update":
             self.provider_error = ""  # it answers again
+        if event.get("type") == "auto_compaction_end":
+            self._compacted(event.get("result"))
+        if event.get("type") == "notice" and event.get("source") == "cost-gate":
+            # OMP's own total for the session. It is higher if we missed something.
+            found = SPENT.search(str(event.get("message")))
+            self.cost = max(self.cost, float(found[1]) if found else 0)
         message = event.get("message")
         if event.get("type") != "message_end" or not isinstance(message, dict):
             return
@@ -124,6 +136,7 @@ class _Transcript:
         self.cost += (usage.get("cost") or {}).get("total") or 0
         self.tokens_in += sum(usage.get(k) or 0 for k in ("input", "cacheRead", "cacheWrite"))
         self.tokens_out += usage.get("output") or 0
+        self._learn_prices(usage)
         self.stop_reason = message.get("stopReason") or ""
         self.error = message.get("errorMessage") or ""
         self._provider(message)
@@ -135,6 +148,24 @@ class _Transcript:
         used = f"{message.get('provider')}/{message.get('model')}"
         if used != model:
             self.wrong_model = used
+
+    def _learn_prices(self, usage: dict[str, Any]) -> None:
+        cost = usage.get("cost") or {}
+
+        def price(kind: str) -> float:
+            return (cost.get(kind) or 0) / (usage.get(kind) or 1)
+
+        prompt = max(price(kind) for kind in ("input", "cacheRead", "cacheWrite"))
+        self.prompt_price = max(self.prompt_price, prompt)
+        self.output_price = max(self.output_price, price("output"))
+
+    def _compacted(self, result: Any) -> None:
+        """Estimate what a summary of a long session cost. OMP pays for it but does not say."""
+        if not isinstance(result, dict):
+            return  # nothing was summarized
+        written = len(str(result.get("summary") or "")) / CHARS_PER_TOKEN
+        self.cost += (result.get("tokensBefore") or 0) * self.prompt_price
+        self.cost += written * self.output_price
 
     def _provider(self, message: dict[str, Any]) -> None:
         if self.stop_reason == "aborted":
