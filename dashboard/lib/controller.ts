@@ -3,7 +3,7 @@ import "server-only";
 import { cookies, headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 
-import type { Access, Me, Project, Task } from "./types";
+import type { Access, Me, Project, Release, Task } from "./types";
 
 /**
  * The only way to a controller. The browser never talks to one: it holds a session in a cookie
@@ -111,6 +111,8 @@ export type Opened = {
   me: Me;
   version: string;
   tasks: Task[];
+  /** Newest first. Empty for a project without staging. */
+  releases: Release[];
   status: Project;
   can: (needed: Access) => boolean;
 };
@@ -118,9 +120,10 @@ export type Opened = {
 /** What every page of a project shows. The version comes first, so no later change is missed. */
 export async function open(project: string): Promise<Opened> {
   const { version } = await get<{ version: string }>(project, "/version");
-  const [me, tasks, status] = await Promise.all([
+  const [me, tasks, releases, status] = await Promise.all([
     get<Me>(project, "/me"),
     get<Task[]>(project, "/tasks"),
+    get<Release[]>(project, "/releases"),
     get<Project>(project, "/project"),
   ]);
   const levels: Access[] = ["read", "work", "approve"];
@@ -129,6 +132,7 @@ export async function open(project: string): Promise<Opened> {
     me,
     version,
     tasks,
+    releases,
     status,
     // Only to leave out buttons that would be refused. The controller checks each command.
     can: (needed) => levels.indexOf(me.access) >= levels.indexOf(needed),

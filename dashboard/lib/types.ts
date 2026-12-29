@@ -20,7 +20,14 @@ export type State =
 
 export type Kind = "plan" | "write_tests" | "implement" | "repair" | "review_fix" | "qa" | "triage";
 
-export type Me = { name: string; access: Access; project: string; repo: string };
+export type Me = {
+  name: string;
+  access: Access;
+  project: string;
+  repo: string;
+  /** Whether this project's merges go through staging. */
+  releases: boolean;
+};
 
 export type Task = {
   id: number;
@@ -48,6 +55,8 @@ export type Task = {
   reason: string;
   created_at: number;
   updated_at: number;
+  /** What a queued task waits for, apart from a free agent. Empty when nothing holds it. */
+  waits_for: string;
   /** Only in the list of tasks. */
   stopped_in?: State | null;
 };
@@ -80,7 +89,10 @@ export type AuditEntry = {
 
 export type TaskDetail = Task & { attempts: Attempt[]; audit: AuditEntry[] };
 
-export type Project = { id: string; paused: number; halted: string };
+/** Money spent since the first of the month. Without a budget, only the tasks have a limit. */
+export type Month = { budget_usd: number | null; spent_usd: number; reserved_usd: number };
+
+export type Project = { id: string; paused: number; halted: string; month: Month };
 
 export type Check = {
   context: string;
@@ -131,6 +143,34 @@ export type Report = {
   models: Record<string, Used>;
 };
 
+/** What one model did in one role. Only what is paid by use counts as billed. */
+export type ModelRecord = {
+  profile: string;
+  model: string;
+  approved: boolean;
+  billing: "api" | "subscription" | "local" | null;
+  resting: boolean;
+  runs: number;
+  good: number;
+  bad: number;
+  unavailable: number;
+  cost_usd: number;
+  billed_usd: number;
+  billed_per_good_usd: number | null;
+};
+
+export type Models = {
+  window_days: number;
+  min_results: number;
+  roles: {
+    role: string;
+    choose: "order" | "results";
+    next: string;
+    why: string;
+    models: ModelRecord[];
+  }[];
+};
+
 export type Metrics = {
   queue: { ready: number; oldest_age: number; held_back_by: Record<string, string> };
   leases: { task: string; expires_in: number; age: number }[];
@@ -140,5 +180,51 @@ export type Metrics = {
   failing: Record<string, { error: string; age: number }>;
   backup_age: number | null;
 };
+
+export type ReleaseState =
+  | "CHECKING"
+  | "READY"
+  | "DEPLOYING"
+  | "APPROVAL_PENDING"
+  | "APPROVED"
+  | "REJECTED"
+  | "FAILED"
+  | "SUPERSEDED";
+
+/** See controller/releases.py. */
+export type Release = {
+  id: number;
+  key: string;
+  sha: string;
+  since_sha: string | null;
+  state: ReleaseState;
+  reason: string;
+  pr_number: number;
+  pr_url: string;
+  merged_by: string;
+  tasks: string[];
+  commits: { sha: string; subject: string }[];
+  step: string;
+  artifact_sha256: string;
+  backup: string;
+  checks: { name: string; ok: boolean; detail: string }[];
+  patches: string[];
+  deployed_at: number | null;
+  decided_by: string;
+  decided_at: number | null;
+  created_at: number;
+  updated_at: number;
+};
+
+export type ReleaseEvent = {
+  id: number;
+  at: number;
+  actor: string;
+  from_state: ReleaseState;
+  to_state: ReleaseState;
+  reason: string;
+};
+
+export type ReleaseDetail = Release & { staging_url: string | null; events: ReleaseEvent[] };
 
 export type Alert = { id: number; at: number; key: string; message: string };

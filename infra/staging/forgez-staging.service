@@ -1,0 +1,35 @@
+[Unit]
+Description=ForgeZ staging service
+Documentation=https://github.com/Thunder-BluePhoenix/Forgez/blob/main/infra/staging/README.md
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+# The user that owns the staging Bench. It must not be the controller's user.
+User=frappe
+WorkingDirectory=/opt/forgez
+ExecStart=/opt/forgez/.venv/bin/python -m staging --config /etc/forgez/staging.yaml
+EnvironmentFile=/etc/forgez/staging.env
+# bench, node and yarn must be found here.
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+StateDirectory=forgez-staging
+StateDirectoryMode=0700
+
+Restart=always
+RestartSec=5
+RestartSteps=6
+RestartMaxDelaySec=5min
+# A mistake in the config or a missing secret. Only a person can fix that.
+RestartPreventExitStatus=78
+
+# Signal only the service. A deployment that already changes the site goes on to its end.
+KillMode=mixed
+TimeoutStopSec=60min
+
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

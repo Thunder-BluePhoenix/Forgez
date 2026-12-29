@@ -17,7 +17,7 @@ from concurrent.futures import Executor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from adapters.gitea import CheckResult, GiteaClient, Verdict
 from adapters.notify import Notifier
@@ -29,9 +29,11 @@ from controller.host import Host, measure, shortages
 from controller.knowledge import Knowledge, query_for
 from controller.monitor import Monitor
 from controller.prompts import build_prompt
-from controller.service import notify
-from controller.states import ROLES, Kind, Phase, State
-from controller.store import Attempt, Conflict, Handoff, LeaseLost, Store, Task, task_key
+from controller.releases import Releases
+from controller.routing import Router
+from controller.service import notify, take_slot
+from controller.states import Kind, Phase, State
+from controller.store import Attempt, Choice, Conflict, Handoff, LeaseLost, Store, Task, task_key
 from controller.workspace import Workspace
 
 log = logging.getLogger("forgez.engine")
@@ -40,6 +42,8 @@ RETRY_BASE_SECONDS = 30
 RECOVERY_RETRY_SECONDS = 30
 HOLD_SECONDS = 30
 TIDY_SECONDS = 3600
+# How long OMP may retry a failing provider when another model could do the work.
+PROVIDER_PATIENCE_SECONDS = 180
 AWAITING_CI = {State.RED_PENDING, State.CI_PENDING}
 LEAD_TOOLS = ("read", "grep", "glob")
 VERBS = {Kind.WRITE_TESTS: "add failing tests", Kind.QA: "add QA tests"}
@@ -77,6 +81,7 @@ class Engine:
         self.config = config
         self.limits = config.limits
         self.store = store
+        self.router = Router(config, store)
         self.gitea = gitea
         self.workspace = workspace
         self.runner = runner
@@ -88,13 +93,18 @@ class Engine:
         # Why no new agent starts, although a task and a worker are ready.
         self.holds: dict[str, str] = {}
         self._hold_until = 0.0
+        # The same, but looked at again on every tick.
+        self.no_slot = ""
         self._tidy_at = 0.0
         self.beat = time.monotonic()
-        store.add_project(config.project, config.repo, config.base_branch)
+        store.add_project(
+            config.project, config.repo, config.base_branch, config.limits.max_cost_per_month_usd
+        )
         store.expire_all_leases()
         # Left behind by a controller that was killed. Nothing else uses this directory.
         shutil.rmtree(config.data_dir / "work", ignore_errors=True)
         self.knowledge = Knowledge(config, store, workspace)
+        self.releases = Releases(self)
         self.monitor = Monitor(self)
 
     def tick(self) -> None:
@@ -102,6 +112,7 @@ class Engine:
             self.recover,
             self.read_inbox,
             self.reconcile,
+            self.follow_releases,
             self.dispatch,
             self.deliver,
             self.tidy,
@@ -127,13 +138,16 @@ class Engine:
         trouble = self.troubles.setdefault(what, Trouble(now, now, text))
         trouble.last, trouble.error = now, text
 
+    def follow_releases(self) -> None:
+        self.releases.watch()
+
     # Dispatch and execution
 
-    def _role(self, kind: Kind) -> tuple[str, str]:
-        role = ROLES[kind]
-        return role, self.config.models[getattr(self.config.roles, role)].model
+    def _role(self, task: Task) -> Choice:
+        return self.router.pick(task)
 
     def dispatch(self) -> None:
+        self.no_slot = ""
         while not self.stopping:
             if (
                 not self.store.ready()
@@ -141,12 +155,38 @@ class Engine:
                 or self._held_back()
             ):
                 return
-            leased = self.store.acquire(
-                self.limits.concurrent_writers, self.limits.lease_seconds, self._role
-            )
+            slot = None
+            if self.config.agent_slots:
+                try:
+                    slot = take_slot(self.config.agent_slots)
+                except OSError as error:
+                    self.no_slot = f"the machine's agent slots cannot be read: {error}"
+                    return
+                if slot is None:
+                    self.no_slot = "every agent slot of this machine is in use"
+                    return
+            leased = None
+            try:
+                leased = self.store.acquire(
+                    self.limits.concurrent_writers, self.limits.lease_seconds, self._role
+                )
+            finally:
+                if leased is None and slot:
+                    slot.close()
             if leased is None:
                 return
-            self.executor.submit(self.execute, *leased)
+            self.executor.submit(self._execute_in, slot, *leased)
+
+    def _execute_in(self, slot: IO[str] | None, task: Task, attempt: Attempt) -> None:
+        try:
+            self.execute(task, attempt)
+        finally:
+            if slot:
+                slot.close()
+
+    def held_back_by(self) -> dict[str, str]:
+        """Why ready tasks get no agent, apart from this project's own runs."""
+        return self.holds | ({"slots": self.no_slot} if self.no_slot else {})
 
     def _held_back(self) -> bool:
         """An agent on a full machine, or with Gitea away, would only waste a run."""
@@ -246,7 +286,10 @@ class Engine:
                 reason=f"{task['branch']} was changed by someone else; retry to build on it",
             )
             return
-        base = task["base_sha"] or self.workspace.remote_head(self.config.base_branch)
+        # Until its first commit a task follows the base branch, so that one that waited for
+        # another task's files starts from the merged result.
+        base = task["base_sha"] if task["head_sha"] else None
+        base = base or self.workspace.remote_head(self.config.base_branch)
         if base is None:
             raise RuntimeError(f"{self.config.base_branch} does not exist")
         parent = task["head_sha"] or base
@@ -259,7 +302,9 @@ class Engine:
             run_dir.mkdir(parents=True, exist_ok=True)
             (run_dir / "knowledge.md").write_text(knowledge)
 
-        profile = self.config.models[getattr(self.config.roles, attempt["role"])]
+        role = attempt["role"]
+        profile = self.config.models[attempt["profile"]]
+        switch = self.router.has_other(role, attempt["profile"])
         result = self.runner.run(
             RunSpec(
                 prompt=build_prompt(task | {"base_sha": base}, self.config, knowledge),
@@ -268,8 +313,9 @@ class Engine:
                 profile=profile,
                 max_seconds=self.limits.max_minutes_per_attempt * 60,
                 max_cost_usd=budget,
-                tools=LEAD_TOOLS if attempt["role"] == "lead" else None,
+                tools=LEAD_TOOLS if role == "lead" else None,
                 read_only=(shelf.resolve(),) if knowledge else (),
+                provider_patience=PROVIDER_PATIENCE_SECONDS if switch else None,
             ),
             lambda: not (self.stopping or lost.is_set()),
         )
@@ -325,6 +371,7 @@ class Engine:
             handoff=handoff("lead", "test_writer", "write failing tests for the criteria"),
             next_kind=Kind.WRITE_TESTS,
             brief=plan.message,
+            files=json.dumps(plan.files),
             **done,
         )
 
@@ -355,6 +402,7 @@ class Engine:
                 "success",
                 State.QUEUED,
                 reason=f"the lead does not accept the defect: {ruling.message}",
+                judged={"qa": False},
                 handoff=handoff("lead", "qa", "check this commit again"),
                 next_kind=Kind.QA,
                 qa_sha=None,
@@ -363,6 +411,7 @@ class Engine:
             )
         else:
             report, _ = reports.load(task["qa_report"])
+            confirmed = {"qa": True, "developer": False}
             done |= {
                 "next_kind": Kind.REPAIR,
                 "feedback": "\n\n".join(
@@ -381,6 +430,7 @@ class Engine:
                     State.ESCALATED,
                     reason=f"defect confirmed, but all {self.limits.repair_attempts} repairs are"
                     f" used: {ruling.message}",
+                    judged=confirmed,
                     handoff=handoff("lead", "person", "decide whether to continue"),
                     **done,
                 )
@@ -391,6 +441,7 @@ class Engine:
                 State.FIX_REQUIRED,
                 State.QUEUED,
                 reason=f"defect confirmed: {ruling.message}",
+                judged=confirmed,
                 handoff=handoff("lead", "developer", "fix the defect"),
                 repair_attempts=task["repair_attempts"] + 1,
                 **done,
@@ -425,15 +476,16 @@ class Engine:
             return
         attempt = attempt | {"report": reports.dump(report, sorted(now.keys() - before.keys()))}
         if changes:
-            self._push(task, attempt, parent, tree)
+            self._push(task, attempt, parent, tree, changes)
         else:
             self._published(task, attempt, parent)
 
     def _publish(self, task: Task, attempt: Attempt, parent: str, workdir: Path) -> None:
         writing_tests = attempt["kind"] == Kind.WRITE_TESTS
         tree = self.workspace.snapshot(workdir, parent)
+        changes = self.workspace.changes(parent, tree)
         found = policy.violations(
-            self.workspace.changes(parent, tree),
+            changes,
             writing_tests=writing_tests,
             test_paths=self.config.test_paths,
             protected=self.config.all_protected,
@@ -449,9 +501,20 @@ class Engine:
         if found:
             self._try_again(task, attempt, "rejected", "\n".join(found[:20]))
             return
-        self._push(task, attempt, parent, tree)
+        self._push(task, attempt, parent, tree, changes)
 
-    def _push(self, task: Task, attempt: Attempt, parent: str, tree: str) -> None:
+    def _push(
+        self,
+        task: Task,
+        attempt: Attempt,
+        parent: str,
+        tree: str,
+        changes: list[policy.Change],
+    ) -> None:
+        if taken := self.store.claim_files(attempt, [change.path for change in changes]):
+            found = [f"{path}: {key} is changing this and is not merged yet" for path, key in taken]
+            self._try_again(task, attempt, "rejected", "\n".join(found[:20]))
+            return
         kind = Kind(attempt["kind"])
         verb = VERBS.get(kind, kind.replace("_", " "))
         head = self.workspace.commit(
@@ -513,8 +576,24 @@ class Engine:
         elif result.status is Status.CANCELLED:
             # Only a shutdown gets here; an operator's cancel already took the lease.
             self.store.finish(attempt, "interrupted", State.QUEUED, reason="controller stopping")
+        elif result.status is Status.UNAVAILABLE:
+            self._provider_failed(task, attempt, result.summary)
         else:
             self._try_again(task, attempt, "failed", result.summary)
+
+    def _provider_failed(self, task: Task, attempt: Attempt, why: str) -> None:
+        """Let another approved model take over. Each model gets one such switch in a task."""
+        name = attempt["profile"]
+        before = any(
+            (a["profile"], a["outcome"]) == (name, "unavailable")
+            for a in self.store.attempts(task["id"])
+        )
+        if before or not self.router.has_other(attempt["role"], name):
+            self._try_again(task, attempt, "unavailable", why)
+            return
+        self.store.finish(
+            attempt, "unavailable", State.QUEUED, reason=f"{why}; another model takes over"
+        )
 
     def _try_again(self, task: Task, attempt: Attempt, outcome: str, why: str) -> None:
         """The run produced nothing usable. This has its own limit, apart from CI repairs."""
@@ -664,6 +743,7 @@ class Engine:
                 task,
                 State.QUEUED,
                 reason=result.detail,
+                judged={"developer": True},
                 handoff=handoff("developer", "qa", "check this commit against the criteria"),
                 next_kind=Kind.QA,
                 feedback="",
@@ -692,6 +772,7 @@ class Engine:
                 State.FIX_REQUIRED,
                 State.QUEUED,
                 reason=detail,
+                judged={"developer": False},
                 handoff=handoff("ci", "developer", "fix the failure"),
                 next_kind=Kind.REPAIR,
                 repair_attempts=used + 1,
@@ -703,6 +784,7 @@ class Engine:
             State.FIX_REQUIRED,
             State.ESCALATED,
             reason=f"{detail}; {stop}",
+            judged={"developer": False},
             handoff=handoff("ci", "person", "decide whether to continue"),
             next_kind=Kind.REPAIR,
             **updates,
@@ -725,6 +807,7 @@ class Engine:
                 task,
                 State.REVIEW_PENDING,
                 reason=f"QA: {summary}; {result.detail}",
+                judged={"qa": True},
                 handoff=handoff("qa", "person", "review the code and the evidence"),
                 feedback="",
                 next_check_at=0,
@@ -734,7 +817,7 @@ class Engine:
             found = "; ".join(report.defects)
         else:
             found = f"{_verdict(report)}, and with QA's tests CI {result.detail}"
-        updates = {
+        updates: dict[str, Any] = {
             "next_kind": Kind.TRIAGE,
             "feedback": f"CI on {task['head_sha'][:10]}: {result.detail}\n"
             f"{self.gitea.logs(result.job_ids)}".strip(),
@@ -763,12 +846,14 @@ class Engine:
                 task,
                 State.BLOCKED,
                 reason="the new tests pass without the change, so they prove nothing",
+                judged={"test_writer": False},
             )
             return
         self.store.move(
             task,
             State.QUEUED,
             reason="the new tests fail as expected; test files are now locked",
+            judged={"test_writer": True},
             handoff=handoff("test_writer", "developer", "make these tests pass"),
             phase=Phase.GREEN,
             next_kind=Kind.IMPLEMENT,
@@ -786,7 +871,7 @@ class Engine:
             "\n".join([f"{r['login']} on {r['commit_id'][:10]}: {r['body']}", *r["comments"]])
             for r in reviews
         )
-        updates = {
+        updates: dict[str, Any] = {
             "feedback": "",
             "guidance": f"{task['guidance']}\n\n{request}".strip(),
             "last_review_id": max(r["id"] for r in reviews),
@@ -827,7 +912,7 @@ class Engine:
             raise Conflict(
                 f"{task_key(task['id'])} is {task['state']}; only a stopped task retries"
             )
-        updates = self._adopt(task) | {
+        updates: dict[str, Any] = self._adopt(task) | {
             "run_failures": 0,
             "repair_attempts": 0,
             "discussion_rounds": 0,

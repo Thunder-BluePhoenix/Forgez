@@ -26,13 +26,17 @@ protected_paths: ["pyproject.toml", "setup.cfg"]
 
 limits:
   max_cost_per_task_usd: 5         # placeholder: choose your own cap
+  # max_cost_per_month_usd: 50     # for the whole project; no cap without it
   repair_attempts: 3
   review_rounds: 4
   discussion_rounds: 4             # defects QA may report before a person decides
-  concurrent_writers: 1
+  concurrent_writers: 1            # agents at a time; tasks that change the same files take turns
   max_minutes_per_attempt: 30
   repeated_failures: 2             # stop sooner if this many repairs leave the same failure
   keep_run_days: 30                # then agent output is deleted
+
+# Uncomment if several projects share this machine. See infra/host/README.md.
+# agent_slots: /run/forgez/agents
 
 # One model writes the tests and another writes the code. QA must use a different
 # model from the developer. To switch between a subscription and an API key, change
@@ -41,6 +45,7 @@ models:
   openai-subscription:             # a login made with "omp login"; see README.md
     model: openai-codex/gpt-6.2-sol
     agent_dir: ~/.forgez/openai
+    billing: subscription          # or local; without it, a run counts as paid by use
   openai-key:
     model: openai/gpt-6.2-sol
     credential_env: [OPENAI_API_KEY]
@@ -52,6 +57,22 @@ roles:
   test_writer: openai-subscription
   developer: anthropic-key
   qa: openai-subscription          # checks each green commit before a person does
+
+# Uncomment to let other models take over, or to choose by results and cost. Only the models
+# listed here and under roles are ever used. README.md, "Choosing between models", explains it.
+# routing:
+#   roles:
+#     lead: {fallback: [openai-key]}
+#     test_writer: {fallback: [openai-key]}
+#     qa: {fallback: [openai-key]}
+#     developer:
+#       fallback: [local]          # a profile under models
+#       choose: results            # or order: the first one that works
+#       switch_after: 2            # bad results in a row before the next model takes the task
+#   rest_minutes: 15               # after a provider failed
+#   min_results: 5                 # for choose: results, before models are compared
+#   min_good_rate: 0.8
+#   window_days: 90
 
 omp:
   command: [omp]
@@ -88,6 +109,16 @@ knowledge:
 #   dir: /var/backups/forgez
 #   keep: 14
 #   max_age_hours: 36
+
+# Uncomment to take each merge to a staging site and wait for approval there. The checks are the
+# ones that CI runs on main after a merge. See infra/staging/README.md.
+# release:
+#   checks:
+#     - Bench verification / bench-test (push)
+#     - Bench verification / migration-test (push)
+#     - Bench verification / browser-test (push)
+#   infra_checks: ["Bench verification / bench-environment (push)"]
+#   staging_url: https://staging.example.com
 
 # Uncomment to use the Discord bridge. README.md says where to find the IDs.
 # discord:

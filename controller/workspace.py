@@ -120,6 +120,24 @@ class Workspace:
         log = self._git("log", "--reverse", "--format=%H%x09%s", f"{base}..{head}")
         return [(sha, text) for sha, _, text in (x.partition("\t") for x in log.splitlines())]
 
+    def log(self, base: str | None, head: str, limit: int) -> list[tuple[str, str]]:
+        """The first lines of the newest commits up to ``head`` that ``base`` lacks."""
+        span = f"{base}..{head}" if base else head
+        log = self._git("log", f"--max-count={limit}", "--format=%H%x09%s", span)
+        return [(sha, text) for sha, _, text in (x.partition("\t") for x in log.splitlines())]
+
+    def contains(self, newer: str, older: str) -> bool:
+        """Whether ``older`` is ``newer`` or one of the commits before it."""
+        try:
+            self._git("merge-base", "--is-ancestor", older, newer)
+        except GitError:  # also when the history was rewritten and one of them is gone
+            return False
+        return True
+
+    def archive(self, sha: str, target: Path) -> None:
+        """The files of a commit as one tar file."""
+        self._git("archive", "--format=tar", f"--output={target}", sha)
+
     def checkout(self, sha: str, branch: str, dest: Path) -> None:
         dest.mkdir(parents=True)
         inner, tree = dest / ".git", {"GIT_WORK_TREE": str(dest)}

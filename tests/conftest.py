@@ -92,6 +92,8 @@ class FakeGitea:
         self.down = False
         self.log = "AssertionError: blank name accepted"
         self.lagging_head: str | None = None
+        # The pull request that made a commit of main.
+        self.merges: dict[str, dict[str, Any]] = {}
 
     def head(self, branch: str) -> str:
         return git(self.remote, "rev-parse", f"refs/heads/{branch}")
@@ -100,6 +102,45 @@ class FakeGitea:
         """Finish a check the way Gitea does: a cancelled job's status is "failure"."""
         state = "failure" if conclusion == "cancelled" else conclusion
         self.checks.setdefault(sha, {})[context] = (state, conclusion)
+
+    def merge(self, title: str, by: str | None, files: dict[str, str] | None = None) -> str:
+        """Add a commit to main: the merge of some pull request, or a push if ``by`` is None."""
+        for path, text in (files or {}).items():
+            blob = self.remote / "new-blob"
+            blob.write_text(text)
+            made = git(self.remote, "hash-object", "-w", str(blob))
+            git(self.remote, "read-tree", "main")
+            git(self.remote, "update-index", "--add", "--cacheinfo", f"100644,{made},{path}")
+        tree = git(
+            self.remote, "write-tree" if files else "rev-parse", *([] if files else ["main^{tree}"])
+        )
+        sha = git(self.remote, "commit-tree", tree, "-p", "main", "-m", title)
+        git(self.remote, "update-ref", "refs/heads/main", sha)
+        if by:
+            self._merged(sha, 100 + len(self.merges), by)
+        return sha
+
+    def merge_task(self, number: int) -> str:
+        """Merge a task's pull request, as a person does in Gitea."""
+        pull = self.pulls[number - 1]
+        branch = pull["head"]["ref"]
+        title = f"Merge pull request '{pull['title']}' (#{number}) from {branch} into main"
+        tree = git(self.remote, "rev-parse", f"{branch}^{{tree}}")
+        parents = ["-p", "main", "-p", branch]
+        sha = git(self.remote, "commit-tree", tree, *parents, "-m", title)
+        git(self.remote, "update-ref", "refs/heads/main", sha)
+        pull |= {"merged": True, "state": "closed", "merged_by": {"login": "rahul"}}
+        self._merged(sha, number, "rahul")
+        return sha
+
+    def _merged(self, sha: str, number: int, by: str) -> None:
+        self.merges[sha] = {
+            "number": number,
+            "html_url": f"http://gitea.test/products/pilot/pulls/{number}",
+            "merged": True,
+            "merged_by": {"login": by},
+            "merge_commit_sha": sha,
+        }
 
     def review(self, login: str, body: str, state: str = "REQUEST_CHANGES") -> None:
         self.reviews.append(
@@ -124,6 +165,7 @@ class FakeGitea:
             pull = {
                 "number": number,
                 "html_url": f"http://gitea.test/products/pilot/pulls/{number}",
+                "title": body["title"],
                 "body": body["body"],
                 "state": "open",
                 "merged": False,
@@ -134,7 +176,11 @@ class FakeGitea:
             self.pulls.append(pull)
             return httpx.Response(201, json=self._pull(pull))
         if path == "/branches/main":
-            return httpx.Response(200, json={"name": "main"})
+            commit = {"id": self.head("main")}
+            return httpx.Response(200, json={"name": "main", "commit": commit})
+        if match := re.fullmatch(r"/commits/(\w+)/pull", path):
+            pull = self.merges.get(match[1])
+            return httpx.Response(200, json=pull) if pull else httpx.Response(404)
         if path == "/pulls":
             return httpx.Response(
                 200, json=self._pulls(request.url.params["state"]) if first else []
@@ -216,7 +262,13 @@ def finding(result: str, evidence: str = "tried ' '") -> dict[str, Any]:
     return {"findings": [{"criterion": 1, "result": result, "evidence": evidence}]}
 
 
-READY = answer({"decision": "ready", "message": "start with whitespace"})
+def ready(*files: str) -> Step:
+    """The lead confirms the criteria and names the files."""
+    plan = {"decision": "ready", "message": "start with whitespace", "files": files}
+    return answer(plan)
+
+
+READY = ready("app.py", "tests/test_name.py")
 MET = answer(finding("met"))
 NOT_MET = answer(finding("not_met", "blank name accepted"))
 

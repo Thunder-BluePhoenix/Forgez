@@ -26,6 +26,9 @@ KILL_GRACE_SECONDS = 30
 ACTIVITY_BYTES = 500_000
 ACTIVITY_CALLS = 20
 EXIT_COST_CAP = 3
+# What a provider answers when the fault is in the request. Any other error means that this
+# model cannot be used now: a refused key, a spent quota, an outage.
+REQUEST_FAULTS = {400, 413, 422}
 EXTRA_CA = "NODE_EXTRA_CA_CERTS"
 ETC_FILES = (
     "/etc/alternatives",
@@ -45,6 +48,8 @@ class Status(StrEnum):
     FAILED = "failed"
     CANCELLED = "cancelled"
     OVER_BUDGET = "over_budget"
+    # The provider did not serve the model, so this says nothing about the agent's work.
+    UNAVAILABLE = "unavailable"
 
 
 @dataclass(frozen=True)
@@ -57,6 +62,8 @@ class RunSpec:
     max_cost_usd: float
     tools: tuple[str, ...] | None = None  # None: the tools in the config
     read_only: tuple[Path, ...] = ()  # what the agent may read besides its checkout
+    # OMP retries a failing provider for many minutes. Stop it after this many seconds.
+    provider_patience: int | None = None
 
 
 @dataclass
@@ -85,6 +92,9 @@ class _Transcript:
     ended: bool = False
     wrong_model: str = ""
     error: str = ""
+    # Set while the provider's errors are the last thing seen, although OMP may still retry.
+    provider_error: str = ""
+    failing_since: float = 0.0
 
     def usage(self) -> dict[str, Any]:
         return {
@@ -102,6 +112,8 @@ class _Transcript:
             return
         if event.get("type") == "agent_end":
             self.ended = event.get("isTerminal", True)
+        if event.get("type") == "message_update":
+            self.provider_error = ""  # it answers again
         message = event.get("message")
         if event.get("type") != "message_end" or not isinstance(message, dict):
             return
@@ -114,6 +126,7 @@ class _Transcript:
         self.tokens_out += usage.get("output") or 0
         self.stop_reason = message.get("stopReason") or ""
         self.error = message.get("errorMessage") or ""
+        self._provider(message)
         self.text = "".join(
             part.get("text", "")
             for part in message.get("content") or []
@@ -122,6 +135,17 @@ class _Transcript:
         used = f"{message.get('provider')}/{message.get('model')}"
         if used != model:
             self.wrong_model = used
+
+    def _provider(self, message: dict[str, Any]) -> None:
+        if self.stop_reason == "aborted":
+            return  # a time limit during a retry; the error before it is the cause
+        ours = message.get("errorFromAgentLoop") or message.get("errorInternal")
+        if self.stop_reason != "error" or ours or message.get("errorStatus") in REQUEST_FAULTS:
+            self.provider_error = ""
+            return
+        if not self.provider_error:
+            self.failing_since = time.monotonic()
+        self.provider_error = self.error or "the provider gave no reason"
 
 
 class OmpRunner:
@@ -228,10 +252,10 @@ class OmpRunner:
         env = self.environment(spec)
         missing = [name for name in spec.profile.credential_env if not env.get(name)]
         if missing:
-            return RunResult(Status.FAILED, f"credential not set: {', '.join(missing)}")
+            return RunResult(Status.UNAVAILABLE, f"credential not set: {', '.join(missing)}")
         agent_dir = spec.profile.agent_dir
         if agent_dir and not agent_dir.is_dir():
-            return RunResult(Status.FAILED, f"no OMP login: {agent_dir} does not exist")
+            return RunResult(Status.UNAVAILABLE, f"no OMP login: {agent_dir} does not exist")
         hidden = [env[name] for name in spec.profile.credential_env]
         try:
             process = subprocess.Popen(
@@ -275,7 +299,7 @@ class OmpRunner:
         except BrokenPipeError:
             pass
 
-        stopped = self._wait(process, spec, still_wanted, overflow)
+        stopped = self._wait(process, spec, still_wanted, overflow, transcript)
         # The whole group, so that nothing the agent started outlives the attempt.
         _kill(process)
         for reader in readers:
@@ -289,6 +313,7 @@ class OmpRunner:
         spec: RunSpec,
         still_wanted: Callable[[], bool],
         overflow: threading.Event,
+        seen: _Transcript,
     ) -> str:
         deadline = time.monotonic() + spec.max_seconds + KILL_GRACE_SECONDS
         while True:
@@ -301,6 +326,12 @@ class OmpRunner:
                 return "cancelled"
             if overflow.is_set():
                 return "too much output"
+            if (
+                spec.provider_patience is not None
+                and seen.provider_error
+                and time.monotonic() - seen.failing_since > spec.provider_patience
+            ):
+                return "the provider keeps failing"
             if time.monotonic() > deadline:
                 return "time limit reached"
 
@@ -311,6 +342,10 @@ class OmpRunner:
 
         if stopped == "cancelled":
             return result(Status.CANCELLED, stopped)
+        if seen.provider_error and (stopped or code != 0) and code != EXIT_COST_CAP:
+            return result(
+                Status.UNAVAILABLE, f"{spec.profile.model} cannot be used: {seen.provider_error}"
+            )
         if stopped:
             return result(Status.FAILED, stopped)
         if seen.wrong_model:

@@ -75,6 +75,8 @@ def known_secrets(config: Config) -> list[str]:
     names += [name for profile in config.models.values() for name in profile.credential_env]
     if config.discord:
         names.append(config.discord.token_env)
+    if config.release:
+        names.append(config.release.token_env)
     values = (os.environ.get(name, "") for name in names)
     return [value for value in values if len(value) >= SHORTEST_KNOWN]
 

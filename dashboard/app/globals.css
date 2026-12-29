@@ -425,6 +425,9 @@ summary {
 .ticket .route {
   margin: 0.25rem 0 0.1rem;
 }
+.ticket.release {
+  border-left: 8px solid var(--mood);
+}
 .now {
   font-weight: 650;
 }
@@ -684,6 +687,31 @@ thead th {
   font-size: 0.875rem;
   color: var(--soft);
 }
+caption {
+  text-align: left;
+  font-weight: 600;
+}
+th .small {
+  display: block;
+  font-weight: 400;
+}
+.roles {
+  display: grid;
+  gap: 2rem;
+  margin-top: 1rem;
+}
+.roles :is(td, thead th) {
+  white-space: nowrap;
+}
+.roles tr > :first-child {
+  width: 50%;
+}
+@media (min-width: 64rem) {
+  .roles {
+    grid-template-columns: 1fr 1fr;
+    gap: 2rem 3rem;
+  }
+}
 tr > :first-child {
   text-align: left;
   padding-left: 0;
@@ -723,8 +751,14 @@ dd {
     z-index: 1;
     background: var(--frame);
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-auto-columns: 1fr;
+    grid-auto-flow: column;
     padding-bottom: env(safe-area-inset-bottom);
+  }
+  .top nav a {
+    padding: 0.75rem 0.25rem;
+    font-stretch: 88%;
+    overflow-wrap: normal;
   }
   .top nav a[aria-current] {
     border-bottom-color: transparent;
@@ -787,4 +821,14 @@ dd {
   .length i {
     forced-color-adjust: none;
   }
+}
+
+/* Releases */
+.releases {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 48rem;
+}
+.inlinelink {
+  margin-right: 0.75rem;
 }

@@ -289,7 +289,13 @@ def test_files_with_secrets_are_left_out_and_reported(
 
 def test_a_secret_in_a_task_keeps_the_whole_task_out(project: Project) -> None:
     project.factory.runner.lead_steps = [
-        answer({"decision": "ready", "message": f"use {FAKE_KEY} to call the service"})
+        answer(
+            {
+                "decision": "ready",
+                "message": f"use {FAKE_KEY} to call the service",
+                "files": ["app.py"],
+            }
+        )
     ]
     to_review(project.factory)
     project.merge()
@@ -379,7 +385,7 @@ def test_an_agent_gets_files_beside_its_checkout(project: Project) -> None:
 
         return step
 
-    ready = answer({"decision": "ready", "message": "go"}, look("lead"))
+    ready = answer({"decision": "ready", "message": "go", "files": ["app.py"]}, look("lead"))
     factory.runner.lead_steps = [ready]
     factory.runner.steps = [lambda w: (look("writer")(w), write("tests/test_b.py", "1")(w))[1]]
     task = factory.store.create_task(

@@ -1,5 +1,12 @@
 name: Bench verification
-on: [pull_request]
+on:
+  pull_request:
+  push:
+    branches: [main] # the merged commit, which may differ from every tested branch
+
+env:
+  # The same jobs test a pull request and, after the merge, the result on main.
+  TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
 # Each job is a separate required check, on a new site of its own.
 jobs:
@@ -11,13 +18,13 @@ jobs:
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ env.TESTED_SHA }}
           persist-credentials: false
       - name: Run the app's test suite
         id: gate
         env:
           FORGEZ_APP: forge_pilot
-          FORGEZ_SHA: ${{ github.event.pull_request.head.sha }}
+          FORGEZ_SHA: ${{ env.TESTED_SHA }}
         run: /opt/forgez/ci/run_bench_tests.sh
 
   migration-test:
@@ -28,15 +35,16 @@ jobs:
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ env.TESTED_SHA }}
           fetch-depth: 0 # the migration starts from the commit the branch started from
           persist-credentials: false
       - name: Migrate a site from the old version
         id: gate
         env:
           FORGEZ_APP: forge_pilot
-          FORGEZ_SHA: ${{ github.event.pull_request.head.sha }}
-          FORGEZ_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          FORGEZ_SHA: ${{ env.TESTED_SHA }}
+          # After a merge: where main was before it.
+          FORGEZ_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: /opt/forgez/ci/run_migration_tests.sh
 
   browser-test:
@@ -47,13 +55,13 @@ jobs:
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ env.TESTED_SHA }}
           persist-credentials: false
       - name: Use the app in a browser
         id: gate
         env:
           FORGEZ_APP: forge_pilot
-          FORGEZ_SHA: ${{ github.event.pull_request.head.sha }}
+          FORGEZ_SHA: ${{ env.TESTED_SHA }}
         run: /opt/forgez/ci/run_browser_tests.sh
 
   # Fails only when a job above could not judge the commit. The controller lists
