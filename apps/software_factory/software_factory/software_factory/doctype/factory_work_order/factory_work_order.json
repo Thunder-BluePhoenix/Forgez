@@ -1,0 +1,346 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "prompt",
+ "creation": "2026-12-29 21:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "title",
+  "project",
+  "requirement",
+  "pr_url",
+  "c1",
+  "state",
+  "reason",
+  "waits_for",
+  "paused",
+  "evidence_section",
+  "evidence",
+  "details_section",
+  "details",
+  "numbers",
+  "task_key",
+  "created_by",
+  "next_step",
+  "stopped_in",
+  "branch",
+  "head_sha",
+  "c2",
+  "cost_usd",
+  "budget_usd",
+  "repair_attempts",
+  "review_rounds",
+  "created_at",
+  "updated_at",
+  "task_id",
+  "revision",
+  "pr_number",
+  "reference",
+  "acceptance",
+  "qa_findings",
+  "digest"
+ ],
+ "fields": [
+  {
+   "fieldname": "title",
+   "fieldtype": "Data",
+   "label": "Title",
+   "length": 200,
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "project",
+   "fieldtype": "Link",
+   "label": "Project",
+   "options": "Factory Project",
+   "reqd": 1,
+   "search_index": 1,
+   "in_standard_filter": 1,
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "requirement",
+   "fieldtype": "Link",
+   "label": "Requirement",
+   "options": "Factory Requirement",
+   "search_index": 1,
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "pr_url",
+   "fieldtype": "Data",
+   "label": "Pull request",
+   "options": "URL",
+   "length": 500,
+   "read_only": 1
+  },
+  {
+   "fieldname": "c1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "state",
+   "fieldtype": "Select",
+   "label": "State",
+   "options": "DRAFT\nAPPROVED\nQUEUED\nRUNNING\nPR_OPEN\nRED_PENDING\nCI_PENDING\nFIX_REQUIRED\nREVIEW_PENDING\nCHANGES_REQUESTED\nMERGED\nBLOCKED\nESCALATED\nCANCELLED",
+   "in_standard_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "reason",
+   "fieldtype": "Small Text",
+   "label": "Why it is in this state",
+   "ignore_xss_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "waits_for",
+   "fieldtype": "Small Text",
+   "label": "Waits for",
+   "depends_on": "waits_for",
+   "ignore_xss_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "paused",
+   "fieldtype": "Check",
+   "label": "Paused",
+   "depends_on": "paused",
+   "read_only": 1
+  },
+  {
+   "fieldname": "evidence_section",
+   "fieldtype": "Section Break",
+   "label": "Acceptance criteria"
+  },
+  {
+   "fieldname": "evidence",
+   "fieldtype": "HTML",
+   "label": "Evidence"
+  },
+  {
+   "fieldname": "details_section",
+   "fieldtype": "Section Break",
+   "label": "Description that was sent"
+  },
+  {
+   "fieldname": "details",
+   "fieldtype": "Long Text",
+   "label": "Description",
+   "ignore_xss_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "numbers",
+   "fieldtype": "Section Break",
+   "label": "Run"
+  },
+  {
+   "fieldname": "task_key",
+   "fieldtype": "Data",
+   "label": "ForgeZ task",
+   "read_only": 1
+  },
+  {
+   "fieldname": "created_by",
+   "fieldtype": "Data",
+   "label": "Written by",
+   "read_only": 1
+  },
+  {
+   "fieldname": "next_step",
+   "fieldtype": "Data",
+   "label": "Next step",
+   "read_only": 1
+  },
+  {
+   "fieldname": "stopped_in",
+   "fieldtype": "Data",
+   "label": "Stopped in",
+   "depends_on": "stopped_in",
+   "read_only": 1
+  },
+  {
+   "fieldname": "branch",
+   "fieldtype": "Data",
+   "label": "Branch",
+   "length": 255,
+   "read_only": 1
+  },
+  {
+   "fieldname": "head_sha",
+   "fieldtype": "Data",
+   "label": "Commit",
+   "read_only": 1
+  },
+  {
+   "fieldname": "c2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "cost_usd",
+   "fieldtype": "Float",
+   "label": "Cost (USD)",
+   "precision": "2",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "budget_usd",
+   "fieldtype": "Float",
+   "label": "Limit (USD)",
+   "precision": "2",
+   "read_only": 1
+  },
+  {
+   "fieldname": "repair_attempts",
+   "fieldtype": "Int",
+   "label": "Repair attempts",
+   "read_only": 1
+  },
+  {
+   "fieldname": "review_rounds",
+   "fieldtype": "Int",
+   "label": "Review rounds",
+   "read_only": 1
+  },
+  {
+   "fieldname": "created_at",
+   "fieldtype": "Datetime",
+   "label": "Created at",
+   "read_only": 1
+  },
+  {
+   "fieldname": "updated_at",
+   "fieldtype": "Datetime",
+   "label": "Updated at",
+   "read_only": 1
+  },
+  {
+   "fieldname": "task_id",
+   "fieldtype": "Int",
+   "label": "Task id",
+   "hidden": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "revision",
+   "fieldtype": "Int",
+   "label": "Revision",
+   "hidden": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "pr_number",
+   "fieldtype": "Int",
+   "label": "Pr number",
+   "hidden": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "reference",
+   "fieldtype": "Data",
+   "label": "Reference",
+   "hidden": 1,
+   "length": 200,
+   "read_only": 1
+  },
+  {
+   "fieldname": "acceptance",
+   "fieldtype": "JSON",
+   "label": "Acceptance",
+   "hidden": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "qa_findings",
+   "fieldtype": "JSON",
+   "label": "Qa findings",
+   "hidden": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "digest",
+   "fieldtype": "Data",
+   "label": "Digest",
+   "hidden": 1,
+   "read_only": 1
+  }
+ ],
+ "in_create": 1,
+ "links": [
+  {
+   "link_doctype": "Factory Agent Run",
+   "link_fieldname": "work_order"
+  },
+  {
+   "link_doctype": "Factory CI Result",
+   "link_fieldname": "work_order"
+  },
+  {
+   "link_doctype": "Factory Approval",
+   "link_fieldname": "work_order"
+  },
+  {
+   "link_doctype": "Factory Audit Event",
+   "link_fieldname": "work_order"
+  }
+ ],
+ "modified": "2026-12-29 21:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Software Factory",
+ "name": "Factory Work Order",
+ "naming_rule": "Set by user",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "Factory Viewer",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "email": 1,
+   "share": 1,
+   "select": 1
+  },
+  {
+   "role": "Factory User",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "email": 1,
+   "share": 1,
+   "select": 1
+  },
+  {
+   "role": "Factory Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "email": 1,
+   "share": 1,
+   "select": 1
+  },
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "email": 1,
+   "share": 1,
+   "select": 1
+  }
+ ],
+ "search_fields": "title,state,requirement",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "title"
+}

@@ -1,0 +1,182 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "FREQ-.#####",
+ "creation": "2026-12-29 21:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "title",
+  "project",
+  "c1",
+  "status",
+  "priority",
+  "needed_by",
+  "requested_by",
+  "dropped",
+  "scope",
+  "details",
+  "criteria",
+  "progress",
+  "coverage"
+ ],
+ "fields": [
+  {
+   "fieldname": "title",
+   "fieldtype": "Data",
+   "label": "Title",
+   "reqd": 1,
+   "length": 200,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "project",
+   "fieldtype": "Link",
+   "label": "Project",
+   "options": "Factory Project",
+   "reqd": 1,
+   "search_index": 1,
+   "in_standard_filter": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "c1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "Open\nNeeds a person\nIn progress\nPartly done\nDone\nDropped",
+   "default": "Open",
+   "read_only": 1,
+   "no_copy": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "priority",
+   "fieldtype": "Select",
+   "label": "Priority",
+   "options": "Low\nMedium\nHigh",
+   "default": "Medium",
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "needed_by",
+   "fieldtype": "Date",
+   "label": "Needed by"
+  },
+  {
+   "fieldname": "requested_by",
+   "fieldtype": "Data",
+   "label": "Requested by"
+  },
+  {
+   "fieldname": "dropped",
+   "fieldtype": "Check",
+   "label": "Dropped",
+   "no_copy": 1,
+   "description": "No longer wanted. Cancel its work orders separately."
+  },
+  {
+   "fieldname": "scope",
+   "fieldtype": "Section Break",
+   "label": "What is needed"
+  },
+  {
+   "fieldname": "details",
+   "fieldtype": "Long Text",
+   "label": "Description",
+   "reqd": 1,
+   "description": "Agents read this with the criteria. Leave out secrets and client data.",
+   "ignore_xss_filter": 1
+  },
+  {
+   "fieldname": "criteria",
+   "fieldtype": "Table",
+   "label": "Acceptance criteria",
+   "options": "Factory Requirement Criterion",
+   "reqd": 1
+  },
+  {
+   "fieldname": "progress",
+   "fieldtype": "Section Break",
+   "label": "Progress"
+  },
+  {
+   "fieldname": "coverage",
+   "fieldtype": "HTML",
+   "label": "Coverage"
+  }
+ ],
+ "links": [
+  {
+   "link_doctype": "Factory Work Order",
+   "link_fieldname": "requirement"
+  }
+ ],
+ "modified": "2026-12-29 21:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Software Factory",
+ "name": "Factory Requirement",
+ "naming_rule": "Expression (old style)",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "Factory Viewer",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "email": 1,
+   "share": 1,
+   "select": 1
+  },
+  {
+   "role": "Factory User",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "email": 1,
+   "share": 1,
+   "select": 1,
+   "create": 1,
+   "write": 1
+  },
+  {
+   "role": "Factory Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "email": 1,
+   "share": 1,
+   "select": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1
+  },
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "email": 1,
+   "share": 1,
+   "select": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1
+  }
+ ],
+ "search_fields": "title,project,status",
+ "show_title_field_in_link": 1,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "title",
+ "track_changes": 1
+}

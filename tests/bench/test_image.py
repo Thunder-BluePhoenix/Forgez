@@ -167,12 +167,12 @@ class Run:
 
 
 class Pilot:
-    def __init__(self, tmp: Path) -> None:
+    def __init__(self, tmp: Path, source: Path = TEMPLATES / "forge-pilot") -> None:
         self.repo = tmp / "repo"
         self.out = tmp / "out"
         self.out.mkdir()
         (self.out / "github_output").touch()
-        shutil.copytree(TEMPLATES / "forge-pilot", self.repo)
+        shutil.copytree(source, self.repo, ignore=shutil.ignore_patterns("__pycache__"))
         git(self.repo, "init", "-q", "-b", "main")
         self.base = self.commit()
 

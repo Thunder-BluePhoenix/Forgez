@@ -67,7 +67,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   same_failures INTEGER NOT NULL DEFAULT 0,
   merge_sha TEXT,
   -- Files and directories that this task changes, from the lead's plan and its own commits.
-  files TEXT NOT NULL DEFAULT '[]'
+  files TEXT NOT NULL DEFAULT '[]',
+  -- The caller's own name for the task. Asking twice with the same one makes one task.
+  reference TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS attempts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -174,6 +176,7 @@ ADDED_COLUMNS = (
     ("projects", "monthly_budget_usd", "REAL"),
     ("tasks", "files", "TEXT NOT NULL DEFAULT '[]'"),
     ("attempts", "reserved_usd", "REAL NOT NULL DEFAULT 0"),
+    ("tasks", "reference", "TEXT NOT NULL DEFAULT ''"),
 )
 
 READY = (
@@ -426,12 +429,23 @@ class Store:
         acceptance: list[str],
         budget_usd: float,
         actor: str,
+        reference: str = "",
     ) -> Task:
         now = self.clock()
         with self._tx() as db:
+            made = db.execute(
+                "SELECT * FROM tasks WHERE project_id=? AND reference=? AND reference<>''",
+                (project_id, reference),
+            ).fetchone()
+            if made:
+                key, same = task_key(made["id"]), (title, requirement, json.dumps(acceptance))
+                if (made["title"], made["requirement"], made["acceptance"]) != same:
+                    raise Conflict(f"{key} was made for {reference} with other text")
+                return dict(made)
             cursor = db.execute(
                 "INSERT INTO tasks (project_id, title, requirement, acceptance, created_by,"
-                " next_kind, budget_usd, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                " next_kind, budget_usd, created_at, updated_at, reference)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (
                     project_id,
                     title,
@@ -442,6 +456,7 @@ class Store:
                     budget_usd,
                     now,
                     now,
+                    reference,
                 ),
             )
             task_id = cursor.lastrowid
