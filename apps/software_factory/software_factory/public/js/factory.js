@@ -120,7 +120,7 @@ if (!forgez.ready) {
 					forgez.sign_in(frm.doc.name, () => frm.reload_doc())
 				);
 			}
-			if (!frm.doc.enabled) return;
+			if (!frm.doc.following) return;
 			frm.add_custom_button(__("Update now"), async () => {
 				await frappe.call({
 					method: "software_factory.actions.sync_now",

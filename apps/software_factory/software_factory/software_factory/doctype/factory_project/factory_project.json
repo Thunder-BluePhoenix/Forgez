@@ -7,7 +7,7 @@
  "engine": "InnoDB",
  "field_order": [
   "project_id",
-  "enabled",
+  "following",
   "c1",
   "customer",
   "status",
@@ -38,7 +38,7 @@
    "description": "Exactly as <code>project</code> in the controller's project.yaml."
   },
   {
-   "fieldname": "enabled",
+   "fieldname": "following",
    "fieldtype": "Check",
    "label": "Follow this project",
    "default": "1"

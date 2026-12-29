@@ -30,7 +30,7 @@ OF_ORDER = (EVENT, APPROVAL, CHECK, RUN)
 
 
 def enqueue_all() -> None:
-    for project in frappe.get_all("Factory Project", filters={"enabled": 1}, pluck="name"):
+    for project in frappe.get_all("Factory Project", filters={"following": 1}, pluck="name"):
         enqueue(project)
 
 
@@ -47,7 +47,7 @@ def enqueue(project: str) -> None:
 
 def sync_project(project: str) -> None:
     doc = frappe.get_doc("Factory Project", project)
-    if not doc.enabled:
+    if not doc.following:
         return
     controller = Controller(doc.controller_url, doc.get_password("reader_token"))
     try:

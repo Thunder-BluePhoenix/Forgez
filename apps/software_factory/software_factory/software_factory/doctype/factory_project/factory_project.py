@@ -29,7 +29,7 @@ class FactoryProject(Document):
             self.controller_url = check_url(self.controller_url)
         except ValueError as error:
             frappe.throw(_("Controller address: {0}").format(error))
-        if self.enabled:
+        if self.following:
             self._check_connection()
 
     def _check_connection(self) -> None:
@@ -48,7 +48,7 @@ class FactoryProject(Document):
             frappe.throw(_("Use the token of an operator with read access only."))
 
     def on_update(self) -> None:
-        if self.enabled:
+        if self.following:
             enqueue(self.name)
 
     def onload(self) -> None:
