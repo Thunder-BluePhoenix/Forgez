@@ -1,5 +1,6 @@
 """Adding a project: its files, and the services that use them."""
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -17,6 +18,9 @@ def add(folder: Path, name: str, *more: str) -> subprocess.CompletedProcess[str]
     source = folder / "project.yaml"
     if not source.exists():
         text = (ROOT / "project.yaml").read_text()
+        text, found = re.subn(r"^knowledge:\n(?:[ #].*\n)*", "", text, flags=re.MULTILINE)
+        assert found
+        text += "\nknowledge: {folders: [{name: private, path: /srv/first}]}"
         source.write_text(f"{text}\nagent_slots: slots\nrelease: {{checks: [CI]}}\n")
         (folder / "controller.env").write_text(
             "GITEA_BOT_TOKEN=its-own\nGITEA_WEBHOOK_SECRET=its-own\n"
@@ -44,6 +48,8 @@ def test_a_project_gets_a_place_and_secrets_of_its_own(tmp_path: Path) -> None:
     assert config.limits.max_cost_per_month_usd == 40
     assert config.agent_slots == first.agent_slots == tmp_path / "slots"
     assert first.release and config.release is None
+    assert first.knowledge and first.knowledge.folders
+    assert config.knowledge and not config.knowledge.folders
     assert config.models == first.models and config.required_checks == first.required_checks
 
     env = read_env(folder / "controller.env")

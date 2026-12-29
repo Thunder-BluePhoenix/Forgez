@@ -26,6 +26,7 @@ from controller import policy, reports
 from controller.config import QA_CHECK, Config
 from controller.evidence import failure_mark
 from controller.host import Host, measure, shortages
+from controller.knowledge import Knowledge, query_for
 from controller.monitor import Monitor
 from controller.prompts import build_prompt
 from controller.releases import Releases
@@ -102,6 +103,7 @@ class Engine:
         store.expire_all_leases()
         # Left behind by a controller that was killed. Nothing else uses this directory.
         shutil.rmtree(config.data_dir / "work", ignore_errors=True)
+        self.knowledge = Knowledge(config, store, workspace)
         self.releases = Releases(self)
         self.monitor = Monitor(self)
 
@@ -216,9 +218,10 @@ class Engine:
         name = self._run_name(attempt)
         run_dir = self.run_dir(attempt)
         workdir = self.config.data_dir / "work" / name
+        shelf = self.config.data_dir / "work" / f"{name}.knowledge"
         try:
             with self._lease_kept(attempt) as lost:
-                self._execute(task, attempt, run_dir, workdir, lost)
+                self._execute(task, attempt, run_dir, workdir, shelf, lost)
         except LeaseLost:
             log.info("%s: lease lost, result discarded", name)
         except Exception as error:
@@ -226,6 +229,7 @@ class Engine:
             self._handle_crash(task, attempt, error)
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
+            shutil.rmtree(shelf, ignore_errors=True)
 
     @contextmanager
     def _lease_kept(self, attempt: Attempt) -> Iterator[threading.Event]:
@@ -251,7 +255,13 @@ class Engine:
             thread.join()
 
     def _execute(
-        self, task: Task, attempt: Attempt, run_dir: Path, workdir: Path, lost: threading.Event
+        self,
+        task: Task,
+        attempt: Attempt,
+        run_dir: Path,
+        workdir: Path,
+        shelf: Path,
+        lost: threading.Event,
     ) -> None:
         if not self.store.scope_is_approved(task):
             self.store.finish(
@@ -286,19 +296,25 @@ class Engine:
         self.store.record_start(attempt, base, parent)
         shutil.rmtree(workdir, ignore_errors=True)
         self.workspace.checkout(parent, task["branch"], workdir)
+        knowledge = self._look_up(task, attempt["role"], parent, shelf.resolve())
+        if knowledge:
+            # Kept with the run's output, to see later what the agent was pointed to.
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "knowledge.md").write_text(knowledge)
 
         role = attempt["role"]
         profile = self.config.models[attempt["profile"]]
         switch = self.router.has_other(role, attempt["profile"])
         result = self.runner.run(
             RunSpec(
-                prompt=build_prompt(task | {"base_sha": base}, self.config),
+                prompt=build_prompt(task | {"base_sha": base}, self.config, knowledge),
                 workdir=workdir.resolve(),
                 run_dir=run_dir.resolve(),
                 profile=profile,
                 max_seconds=self.limits.max_minutes_per_attempt * 60,
                 max_cost_usd=budget,
                 tools=LEAD_TOOLS if role == "lead" else None,
+                read_only=(shelf.resolve(),) if knowledge else (),
                 provider_patience=PROVIDER_PATIENCE_SECONDS if switch else None,
             ),
             lambda: not (self.stopping or lost.is_set()),
@@ -316,6 +332,26 @@ class Engine:
             self._checked(task, attempt, parent, workdir, result.text)
         else:
             self._publish(task, attempt, parent, workdir)
+
+    def _look_up(self, task: Task, role: str, commit: str, shelf: Path) -> str:
+        """Put what the project knows at this commit next to the checkout.
+
+        It is a help and not a condition, so a run goes on without it.
+        """
+        if self.config.knowledge is None:
+            return ""
+        try:
+            index = self.knowledge.for_role(commit, role)
+            shutil.rmtree(shelf, ignore_errors=True)
+            shelf.mkdir(parents=True)
+            index.write(shelf)
+            brief = index.brief(query_for(task), shelf)
+        except Exception as error:
+            log.exception("%s runs without project knowledge", task_key(task["id"]))
+            self._failed("knowledge", error)
+            return ""
+        self.troubles.pop("knowledge", None)
+        return brief
 
     def _planned(self, task: Task, attempt: Attempt, text: str) -> None:
         try:
@@ -681,7 +717,9 @@ class Engine:
             reason += f" while the task was {task['state']}, before ForgeZ asked for review"
         if pull["head"]["sha"] != task["head_sha"]:
             reason += "; the merged commit is not the one ForgeZ tested"
-        self.store.move(task, State.MERGED, actor=who, reason=reason)
+        self.store.move(
+            task, State.MERGED, actor=who, reason=reason, merge_sha=pull.get("merge_commit_sha")
+        )
 
     def _read_ci(self, task: Task) -> None:
         red = task["state"] == State.RED_PENDING

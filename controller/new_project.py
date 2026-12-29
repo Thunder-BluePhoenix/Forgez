@@ -89,6 +89,9 @@ def new_config(
     # A project has a channel, a bot and a staging site of its own.
     for own in ("discord", "release"):
         made.pop(own, None)
+    # The other project's documents are not for this one's agents.
+    if base.get("knowledge") is not None:
+        made["knowledge"] = {"exclude": [], "folders": []}
     return made
 
 

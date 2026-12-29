@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   updated_at REAL NOT NULL,
   failure_mark TEXT NOT NULL DEFAULT '',
   same_failures INTEGER NOT NULL DEFAULT 0,
+  merge_sha TEXT,
   -- Files and directories that this task changes, from the lead's plan and its own commits.
   files TEXT NOT NULL DEFAULT '[]',
   -- The caller's own name for the task. Asking twice with the same one makes one task.
@@ -168,6 +169,7 @@ ADDED_COLUMNS = (
     ("projects", "halted", "TEXT NOT NULL DEFAULT ''"),
     ("tasks", "failure_mark", "TEXT NOT NULL DEFAULT ''"),
     ("tasks", "same_failures", "INTEGER NOT NULL DEFAULT 0"),
+    ("tasks", "merge_sha", "TEXT"),
     ("attempts", "profile", "TEXT NOT NULL DEFAULT ''"),
     ("attempts", "billing", "TEXT NOT NULL DEFAULT 'api'"),
     ("attempts", "verdict", "TEXT CHECK (verdict IN ('good', 'bad'))"),

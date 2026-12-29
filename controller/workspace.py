@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 import subprocess
 import tempfile
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
-from controller.policy import Change, matches
+from controller.policy import REGULAR_FILE_MODES, Change, matches
 
 BOT_NAME = "ForgeZ"
 
@@ -46,6 +47,16 @@ class Workspace:
         git_dir: Path | None = None,
         env: dict[str, str] | None = None,
     ) -> str:
+        return self._run(*args, auth=auth, git_dir=git_dir, env=env).decode()
+
+    def _run(
+        self,
+        *args: str,
+        auth: bool = False,
+        git_dir: Path | None = None,
+        env: dict[str, str] | None = None,
+        given: bytes | None = None,
+    ) -> bytes:
         full_env = {
             "PATH": os.environ.get("PATH", os.defpath),
             "HOME": str(self.mirror),
@@ -66,12 +77,13 @@ class Workspace:
         done = subprocess.run(
             ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *args],
             env=full_env,
+            input=given,
             capture_output=True,
-            text=True,
             timeout=300,
         )
         if done.returncode:
-            raise GitError(f"git {args[0]} failed: {done.stderr.strip()[-2000:]}")
+            why = done.stderr.decode(errors="replace").strip()[-2000:]
+            raise GitError(f"git {args[0]} failed: {why}")
         return done.stdout
 
     def fetch(self) -> None:
@@ -161,6 +173,57 @@ class Workspace:
             if matches(path, patterns):
                 found[path] = meta
         return found
+
+    def has(self, sha: str) -> bool:
+        """Whether the mirror has this commit."""
+        try:
+            self._git("cat-file", "-e", f"{sha}^{{commit}}")
+        except GitError:
+            return False
+        return True
+
+    def ancestors(self, sha: str) -> set[str]:
+        """The commit and every commit before it."""
+        return set(self._git("rev-list", sha).splitlines())
+
+    def reverted(self, sha: str) -> dict[str, str]:
+        """Commits that a later one, up to ``sha``, took back: each with the commit that did."""
+        log = self._git("log", "--format=%H%n%B%x00", "--grep=^This reverts commit ", sha)
+        found: dict[str, str] = {}
+        for entry in log.split("\0"):  # newest first, so a revert that was itself taken back shows
+            by, _, message = entry.strip().partition("\n")
+            if by and by not in found:
+                for undone in re.findall(r"This reverts commit ([0-9a-f]{40})", message):
+                    found.setdefault(undone, by)
+        return found
+
+    def changed_paths(self, span: str) -> set[str]:
+        """The files that differ over a span of commits, or none if part of it is gone."""
+        try:
+            raw = self._git("diff", "--name-only", "--no-renames", "-z", span, "--")
+        except GitError:
+            return set()
+        return set(raw.split("\0")) - {""}
+
+    def sizes(self, sha: str) -> dict[str, tuple[str, int]]:
+        """The content ID and size of each regular file in a commit."""
+        found = {}
+        for entry in self._git("ls-tree", "-r", "-l", "-z", sha).split("\0")[:-1]:
+            meta, _, path = entry.partition("\t")
+            mode, _, blob, size = meta.split()
+            if mode in REGULAR_FILE_MODES:
+                found[path] = (blob, int(size))
+        return found
+
+    def contents(self, blobs: list[str]) -> Iterator[bytes]:
+        """The contents behind these IDs, in the same order."""
+        given = "".join(f"{blob}\n" for blob in blobs).encode()
+        out, at = self._run("cat-file", "--batch", given=given) if blobs else b"", 0
+        for _ in blobs:
+            header = out.index(b"\n", at)
+            size = int(out[at:header].split()[2])
+            yield out[header + 1 : header + 1 + size]
+            at = header + size + 2
 
     def commit(self, tree: str, parent: str, message: str) -> str:
         return self._git("commit-tree", tree, "-p", parent, "-m", message).strip()
