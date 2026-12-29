@@ -57,6 +57,7 @@ sends no emails, and the setup wizard is already filled in with a made-up compan
 
 - **What merged code can reach there:** the site, the network, Gitea's sign-in page and, through one
   socket, its own project's controller. It cannot reach other projects, or files of this machine.
+  The container may use 4 GB of memory and 1024 processes and threads.
 - **After an update of ForgeZ or Frappe,** `forgez update` makes a new container, installs the deployed
   version of the app in it and migrates the site. The data stays. If that fails, the site stays in
   maintenance mode, and `forgez logs forgez-staging-NAME` says why.

@@ -173,6 +173,7 @@ def _start(project: Project, image: str) -> None:
         run("docker", "network", "create", name)
     options += ["--network", name]
     options += ["--publish", f"127.0.0.1:{number}:{number}", "--memory", "4g"]
+    options += ["--pids-limit", "1024"]  # as for CI jobs, which build the same app
     options += ["--volume", f"{data}:/data", "--volume", f"{place}:/etc/forgez-staging:ro"]
     options += ["--volume", f"{SOCKETS / project.name}:/run/forgez:ro"]
     options += ["--security-opt", "no-new-privileges", "--restart", "unless-stopped"]
