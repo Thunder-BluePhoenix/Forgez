@@ -132,8 +132,9 @@ pip install -e '.[dev]'
 2. Set the variables named in `.env.example`. Use long random values for the webhook secret and the
    operator token.
 3. In Gitea, give the bot write access to the pilot repository only. Protect `main`: no direct
-   pushes, at least one approval, and your CI checks plus `ForgeZ / QA` as required checks. Do not add
-   `ForgeZ / QA` to `required_checks` in `project.yaml`.
+   pushes, at least one approval, and your CI checks plus `ForgeZ / QA` as required checks. Also tick
+   **Administrators must follow branch protection rules**, or an administrator can merge a commit that
+   failed its checks. Do not add `ForgeZ / QA` to `required_checks` in `project.yaml`.
 4. Add a Gitea webhook to `https://<controller>/webhooks/gitea` with the same secret, content type
    `application/json`, and the events for pull requests, pull request sync, reviews and workflow
    runs.
@@ -389,6 +390,8 @@ The `/knowledge` calls need `work`, because they show source code.
   environment as its own check, listed in `infra_checks`. Read the tests during review.
 - Model results do not include a person's review, and a small task counts as much as a large one.
 - If the controller is killed during a run, only the model calls that had finished are counted.
+- OMP summarizes a long session with extra model calls and does not report their price. ForgeZ
+  estimates it from the size of the session, so the cost of such a run is not exact.
 - One controller process serves one repository. For more products, run
   [several projects](infra/host/README.md#several-projects) on one machine.
 - A merged task is not merged into the branches of tasks that already have commits. If you change

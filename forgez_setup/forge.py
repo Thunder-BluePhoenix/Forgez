@@ -222,7 +222,12 @@ def push_template(url: str, config: Config, owner: str, token: str) -> None:
 def protect(api: Api, config: Config, webhook_secret: str) -> None:
     """Only a person can merge, and only what CI and QA have passed."""
     repo = f"/repos/{config.repo}"
-    if api.find(f"{repo}/branch_protections/{config.base_branch}") is None:
+    rule = f"{repo}/branch_protections/{config.base_branch}"
+    if (present := api.find(rule)) is not None:
+        # Rules made by an earlier version let the owner merge a commit that failed its checks.
+        if not present["block_admin_merge_override"]:
+            api.send("PATCH", rule, block_admin_merge_override=True)
+    else:
         api.send(
             "POST",
             f"{repo}/branch_protections",
@@ -231,6 +236,7 @@ def protect(api: Api, config: Config, webhook_secret: str) -> None:
             required_approvals=1,
             dismiss_stale_approvals=True,
             block_on_rejected_reviews=True,
+            block_admin_merge_override=True,
             enable_merge_whitelist=True,
             merge_whitelist_usernames=config.gitea.reviewers,
             enable_status_check=True,

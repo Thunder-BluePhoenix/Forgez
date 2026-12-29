@@ -140,6 +140,26 @@ def test_discord_ids_come_from_a_link_and_a_list(
     assert "@everyone" not in shown and "ForgeZ bot" not in shown
 
 
+def test_an_older_rule_stops_letting_the_owner_skip_the_checks() -> None:
+    _, config = project(Answers("asha"))
+    rule = {"block_admin_merge_override": False}
+    sent: list[tuple[str, str]] = []
+
+    def gitea(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            hook = {"config": {"url": "http://127.0.0.1:8080/webhooks/gitea"}}
+            return httpx.Response(200, json=[hook] if "/hooks" in request.url.path else rule)
+        sent.append((request.method, request.url.path))
+        rule.update(yaml.safe_load(request.content))
+        return httpx.Response(200)
+
+    api = forge.Api(URL, "token", httpx.MockTransport(gitea))
+    forge.protect(api, config, "secret")
+    forge.protect(api, config, "secret")
+    assert sent == [("PATCH", f"/api/v1/repos/{config.repo}/branch_protections/main")]
+    assert rule == {"block_admin_merge_override": True}
+
+
 def test_a_wrong_discord_token_leaves_discord_out(monkeypatch: pytest.MonkeyPatch) -> None:
     assert answer(monkeypatch, "x" * 30) is None
 
@@ -153,7 +173,7 @@ def test_main_is_protected_and_the_webhook_is_added_once() -> None:
         if request.method == "GET":
             if request.url.path.endswith("/hooks"):
                 return httpx.Response(200, json=hooks)
-            return httpx.Response(200 if sent else 404, json={})
+            return httpx.Response(200 if sent else 404, json=sent.get("branch_protections"))
         name = request.url.path.rpartition("/")[2]
         assert name not in sent
         sent[name] = yaml.safe_load(request.content)
@@ -167,6 +187,7 @@ def test_main_is_protected_and_the_webhook_is_added_once() -> None:
     rule = sent["branch_protections"]
     assert rule["enable_push"] is False and rule["required_approvals"] == 1
     assert rule["merge_whitelist_usernames"] == ["asha"]
+    assert rule["block_admin_merge_override"] is True
     assert QA_CHECK in rule["status_check_contexts"] and len(rule["status_check_contexts"]) == 5
     assert sent["hooks"]["config"]["secret"] == "secret"
 

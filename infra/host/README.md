@@ -36,7 +36,10 @@ its runner too. It is for a new machine: it stops if `/etc/forgez/project.yaml` 
   They can reach the network and Gitea's sign-in page, but not the controller. Use a machine that
   holds nothing else of value. For a stronger wall, put the runner on
   [a machine of its own](../bench/README.md#set-up).
-- **Gitea is not in the daily backup.** Back up `/var/lib/forgez-gitea` as well.
+- **Gitea is not in the daily backup.** See [how to back it up](#back-up-and-restore).
+- **Nobody can skip the checks.** Gitea refuses a merge without green CI, QA and an approval, also from
+  you as its administrator. For an emergency, turn that off under **Branches** in the repository's
+  settings. The next `forgez setup` or `forgez update` turns it on again.
 - **Without a terminal**, `--no-questions` takes `FORGEZ_OWNER`, `ANTHROPIC_API_KEY` and
   `OPENAI_API_KEY` from the environment: `curl ... | sudo -E bash -s -- --no-questions`.
 
@@ -252,8 +255,19 @@ The machine limits cover only this machine. Watch a separate CI runner there.
 
 The daily archive holds both databases and `project.yaml`, with checksums. It does not hold secrets,
 OMP logins or agent output. It does hold task text and CI output, so treat it as private. Copy
-`/var/backups/forgez` to another machine, and back up Gitea as well, with
-[Gitea's own procedure](https://docs.gitea.com/administration/backup-and-restore/).
+`/var/backups/forgez` to another machine, and back up Gitea as well. If the one command set up this
+machine, this stops Gitea for a few seconds. ForgeZ waits for it and goes on by itself, but a CI job
+that runs at that moment may fail:
+
+```sh
+docker stop forgez-gitea
+(umask 077 && tar -C /var/lib -czf /var/backups/forgez-gitea-$(date -u +%Y%m%dT%H%M%SZ).tar.gz forgez-gitea)
+docker start forgez-gitea
+```
+
+The archive holds all code, and secrets such as password hashes. To restore it, stop Gitea, move
+`/var/lib/forgez-gitea` away, unpack the archive in `/var/lib` as root and start Gitea. For another
+Gitea, use [its own procedure](https://docs.gitea.com/administration/backup-and-restore/).
 
 Make a backup before each update of ForgeZ. An update may add columns to the database.
 
@@ -297,3 +311,25 @@ Do this on a test repository after the first setup and after each larger change.
    `ESCALATED`, and no agent may start after that.
 5. **Restore.** Restore a ForgeZ backup and a Gitea backup on a separate machine without access to the
    real Gitea, and run `reconcile` there. Every open task must be listed as matching or stopped.
+
+## First real run
+
+The automatic tests and the drill above use a stand-in for the models and for Discord. Do these steps
+once with the real ones. They need your accounts, and the task costs up to `max_cost_per_task_usd`.
+
+1. **Models.** `sudo forgez check --models` makes one small call to each model in the agents' sandbox. Each
+   line must start with `ok`.
+2. **Discord.** `/forge_status` must answer you. Then use it from an account without the ForgeZ role, and
+   from another channel. Both must be refused.
+3. **One task.** Use `/forge_task` in the channel:
+   - Title: `Normalize ledger names`
+   - Requirement: `Add normalize_name(value) in forge_pilot/normalize.py. It cleans a ledger name.`
+   - Criteria, one per line: `Spaces at both ends are removed`, `Spaces inside become one`,
+     `Upper and lower case stay as they are`, `A blank name raises ValueError`
+
+   A thread for the task must open. Approve the task there.
+4. **The loop.** In the thread, CI must fail on the first commit and pass on a later one. The task must
+   then reach `REVIEW_PENDING` with a finding from QA for each criterion.
+5. **Review.** Open the pull request in Gitea. Read the tests first, then the change and the job logs.
+   Before you approve, **Merge** must be blocked. Approve and merge it. The thread must say `MERGED`.
+6. **Costs.** Compare the cost on the dashboard's Usage page with what the providers show for that hour.

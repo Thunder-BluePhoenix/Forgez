@@ -395,9 +395,17 @@ def test_migration_starts_where_the_branch_did(pilot: Pilot) -> None:
 
 
 def test_migration_without_history_is_a_setup_failure(pilot: Pilot) -> None:
-    pilot.base = "0" * 40
+    pilot.base = "1" * 40
     run = pilot.run(git(pilot.repo, "rev-parse", "HEAD"), "migration")
     assert (run.exit_code, run.environment) == (2, "")
+
+
+def test_first_push_to_a_new_repository_only_has_to_migrate(pilot: Pilot) -> None:
+    """Gitea names the commit before a first push with zeros."""
+    first, pilot.base = pilot.base, "0" * 40
+    run = pilot.run(first, "migration")
+    assert run.exit_code == 0
+    assert run.report["migration"]["from"] == first
 
 
 def test_browser_template_passes(pilot: Pilot) -> None:

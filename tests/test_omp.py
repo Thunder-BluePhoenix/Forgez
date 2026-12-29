@@ -87,6 +87,38 @@ def test_success_adds_up_usage(tmp_path: Path) -> None:
     assert result.usage == {"requests": 2, "input_tokens": 220, "output_tokens": 10}
 
 
+PRICED = {
+    "input": 1000,
+    "output": 100,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "cost": {"input": 0.01, "output": 0.004, "total": 0.014},
+}
+
+
+def compacted(tokens: int, summary: str) -> dict:
+    """OMP summarized a long session. That is a paid call, but the event has no cost."""
+    result = {"summary": summary, "tokensBefore": tokens}
+    return {"type": "auto_compaction_end", "action": "context-full", "result": result}
+
+
+def test_the_summary_of_a_long_session_counts_as_spent(tmp_path: Path) -> None:
+    skipped = {"type": "auto_compaction_end", "action": "shake", "skipped": True}
+    events = [message("toolUse", usage=PRICED), skipped, compacted(50_000, "x" * 4000)]
+    result = run(tmp_path, emit(*events, message(usage=PRICED), END))
+    assert result.status is Status.SUCCESS
+    # Two messages, then 50,000 tokens at $0.00001 and about 1,000 at $0.00004.
+    assert result.cost_usd == pytest.approx(0.028 + 0.5 + 0.04)
+
+
+def test_at_the_cost_limit_omps_own_total_counts(tmp_path: Path) -> None:
+    text = "Cost cap reached: this session spent $0.51 of its $0.50 cap (--max-cost), so ..."
+    notice = {"type": "notice", "level": "error", "source": "cost-gate", "message": text}
+    other = notice | {"source": "agent", "message": "spent $99"}
+    result = run(tmp_path, emit(message("toolUse"), other, notice, END) + "sys.exit(3)")
+    assert (result.status, result.cost_usd) == (Status.OVER_BUDGET, 0.51)
+
+
 def test_agent_gets_the_prompt_and_only_allowed_environment(tmp_path: Path) -> None:
     run(tmp_path, "open('seen', 'w').write(json.dumps([sys.stdin.read(), dict(os.environ)]))")
     prompt, env = json.loads((tmp_path / "work/seen").read_text())
