@@ -26,13 +26,17 @@ protected_paths: ["pyproject.toml", "setup.cfg"]
 
 limits:
   max_cost_per_task_usd: 5         # placeholder: choose your own cap
+  # max_cost_per_month_usd: 50     # for the whole project; no cap without it
   repair_attempts: 3
   review_rounds: 4
   discussion_rounds: 4             # defects QA may report before a person decides
-  concurrent_writers: 1
+  concurrent_writers: 1            # agents at a time; tasks that change the same files take turns
   max_minutes_per_attempt: 30
   repeated_failures: 2             # stop sooner if this many repairs leave the same failure
   keep_run_days: 30                # then agent output is deleted
+
+# Uncomment if several projects share this machine. See infra/host/README.md.
+# agent_slots: /run/forgez/agents
 
 # One model writes the tests and another writes the code. QA must use a different
 # model from the developer. To switch between a subscription and an API key, change

@@ -49,7 +49,8 @@ export default async function TaskPage({ params }: Props) {
           {headline(task)}
           {task.paused ? ", paused" : ""}
         </p>
-        {!waitsForPerson(task) && !run && task.reason && (
+        {task.waits_for && <p className="reason">Waits for {task.waits_for}</p>}
+        {!waitsForPerson(task) && !run && !task.waits_for && task.reason && (
           <p className="reason">{sentence(task.reason)}</p>
         )}
         <Decide opened={opened} task={task} />

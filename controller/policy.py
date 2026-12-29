@@ -21,6 +21,12 @@ def matches(path: str, patterns: Iterable[str]) -> bool:
     return any(pure.full_match(pattern) for pattern in patterns)
 
 
+def overlap(path: str, other: str) -> bool:
+    """Whether one of two files or directories is the other, or is inside it."""
+    a, b = PurePosixPath(path), PurePosixPath(other)
+    return a.is_relative_to(b) or b.is_relative_to(a)
+
+
 def violations(
     changes: list[Change],
     *,

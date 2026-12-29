@@ -77,11 +77,20 @@ class Monitor:
                 if len(live) >= self.config.limits.concurrent_writers:
                     why = "every worker is busy"
                 else:
-                    why = "; ".join(self.engine.holds.values()) or "see the controller's log"
+                    holds = self.engine.held_back_by()
+                    why = "; ".join(holds.values()) or "see the controller's log"
                 found["queue"] = (
                     f"{len(ready)} tasks are waiting for an agent,"
                     f" one for {waited / 60:.0f} minutes: {why}"
                 )
+
+        if short := self.store.over_budget():
+            month = self.store.month(self.config.project)
+            found["budget"] = (
+                f"${month['spent_usd']:.2f} of this month's ${month['budget_usd']:.2f} is spent."
+                f" The rest does not cover {', '.join(map(task_key, short))},"
+                " which waits until next month or a higher max_cost_per_month_usd"
+            )
 
         longest = self.config.limits.max_minutes_per_attempt * 60 + STUCK_GRACE_SECONDS
         for attempt in live:
@@ -140,7 +149,7 @@ class Monitor:
             "queue": {
                 "ready": len(ready),
                 "oldest_age": max((self._waited(task) for task in ready), default=0),
-                "held_back_by": self.engine.holds,
+                "held_back_by": self.engine.held_back_by(),
             },
             "leases": [
                 {
@@ -160,6 +169,7 @@ class Monitor:
                 if t["state"] in (State.BLOCKED, State.ESCALATED)
             ],
             "cost_usd": sum(t["cost_usd"] for t in tasks),
+            "month": self.store.month(self.config.project),
             "host": {
                 "free_disk_gb": host.free_disk_gb,
                 "free_memory_mb": host.free_memory_mb,

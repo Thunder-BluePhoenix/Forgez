@@ -17,7 +17,7 @@ from concurrent.futures import Executor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from adapters.gitea import CheckResult, GiteaClient, Verdict
 from adapters.notify import Notifier
@@ -29,7 +29,7 @@ from controller.host import Host, measure, shortages
 from controller.monitor import Monitor
 from controller.prompts import build_prompt
 from controller.releases import Releases
-from controller.service import notify
+from controller.service import notify, take_slot
 from controller.states import ROLES, Kind, Phase, State
 from controller.store import Attempt, Conflict, Handoff, LeaseLost, Store, Task, task_key
 from controller.workspace import Workspace
@@ -88,9 +88,13 @@ class Engine:
         # Why no new agent starts, although a task and a worker are ready.
         self.holds: dict[str, str] = {}
         self._hold_until = 0.0
+        # The same, but looked at again on every tick.
+        self.no_slot = ""
         self._tidy_at = 0.0
         self.beat = time.monotonic()
-        store.add_project(config.project, config.repo, config.base_branch)
+        store.add_project(
+            config.project, config.repo, config.base_branch, config.limits.max_cost_per_month_usd
+        )
         store.expire_all_leases()
         # Left behind by a controller that was killed. Nothing else uses this directory.
         shutil.rmtree(config.data_dir / "work", ignore_errors=True)
@@ -138,6 +142,7 @@ class Engine:
         return role, self.config.models[getattr(self.config.roles, role)].model
 
     def dispatch(self) -> None:
+        self.no_slot = ""
         while not self.stopping:
             if (
                 not self.store.ready()
@@ -145,12 +150,38 @@ class Engine:
                 or self._held_back()
             ):
                 return
-            leased = self.store.acquire(
-                self.limits.concurrent_writers, self.limits.lease_seconds, self._role
-            )
+            slot = None
+            if self.config.agent_slots:
+                try:
+                    slot = take_slot(self.config.agent_slots)
+                except OSError as error:
+                    self.no_slot = f"the machine's agent slots cannot be read: {error}"
+                    return
+                if slot is None:
+                    self.no_slot = "every agent slot of this machine is in use"
+                    return
+            leased = None
+            try:
+                leased = self.store.acquire(
+                    self.limits.concurrent_writers, self.limits.lease_seconds, self._role
+                )
+            finally:
+                if leased is None and slot:
+                    slot.close()
             if leased is None:
                 return
-            self.executor.submit(self.execute, *leased)
+            self.executor.submit(self._execute_in, slot, *leased)
+
+    def _execute_in(self, slot: IO[str] | None, task: Task, attempt: Attempt) -> None:
+        try:
+            self.execute(task, attempt)
+        finally:
+            if slot:
+                slot.close()
+
+    def held_back_by(self) -> dict[str, str]:
+        """Why ready tasks get no agent, apart from this project's own runs."""
+        return self.holds | ({"slots": self.no_slot} if self.no_slot else {})
 
     def _held_back(self) -> bool:
         """An agent on a full machine, or with Gitea away, would only waste a run."""
@@ -242,7 +273,10 @@ class Engine:
                 reason=f"{task['branch']} was changed by someone else; retry to build on it",
             )
             return
-        base = task["base_sha"] or self.workspace.remote_head(self.config.base_branch)
+        # Until its first commit a task follows the base branch, so that one that waited for
+        # another task's files starts from the merged result.
+        base = task["base_sha"] if task["head_sha"] else None
+        base = base or self.workspace.remote_head(self.config.base_branch)
         if base is None:
             raise RuntimeError(f"{self.config.base_branch} does not exist")
         parent = task["head_sha"] or base
@@ -295,6 +329,7 @@ class Engine:
             handoff=handoff("lead", "test_writer", "write failing tests for the criteria"),
             next_kind=Kind.WRITE_TESTS,
             brief=plan.message,
+            files=json.dumps(plan.files),
             **done,
         )
 
@@ -395,15 +430,16 @@ class Engine:
             return
         attempt = attempt | {"report": reports.dump(report, sorted(now.keys() - before.keys()))}
         if changes:
-            self._push(task, attempt, parent, tree)
+            self._push(task, attempt, parent, tree, changes)
         else:
             self._published(task, attempt, parent)
 
     def _publish(self, task: Task, attempt: Attempt, parent: str, workdir: Path) -> None:
         writing_tests = attempt["kind"] == Kind.WRITE_TESTS
         tree = self.workspace.snapshot(workdir, parent)
+        changes = self.workspace.changes(parent, tree)
         found = policy.violations(
-            self.workspace.changes(parent, tree),
+            changes,
             writing_tests=writing_tests,
             test_paths=self.config.test_paths,
             protected=self.config.all_protected,
@@ -419,9 +455,20 @@ class Engine:
         if found:
             self._try_again(task, attempt, "rejected", "\n".join(found[:20]))
             return
-        self._push(task, attempt, parent, tree)
+        self._push(task, attempt, parent, tree, changes)
 
-    def _push(self, task: Task, attempt: Attempt, parent: str, tree: str) -> None:
+    def _push(
+        self,
+        task: Task,
+        attempt: Attempt,
+        parent: str,
+        tree: str,
+        changes: list[policy.Change],
+    ) -> None:
+        if taken := self.store.claim_files(attempt, [change.path for change in changes]):
+            found = [f"{path}: {key} is changing this and is not merged yet" for path, key in taken]
+            self._try_again(task, attempt, "rejected", "\n".join(found[:20]))
+            return
         kind = Kind(attempt["kind"])
         verb = VERBS.get(kind, kind.replace("_", " "))
         head = self.workspace.commit(

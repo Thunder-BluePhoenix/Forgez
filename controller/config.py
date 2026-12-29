@@ -47,6 +47,8 @@ class Limits(Strict):
     concurrent_writers: int = Field(1, ge=1)
     max_minutes_per_attempt: int = Field(30, ge=1)
     max_cost_per_task_usd: float = Field(gt=0)
+    # For the whole project in a calendar month. Without it, only the tasks have a cap.
+    max_cost_per_month_usd: float | None = Field(None, gt=0)
     max_changed_files: int = Field(50, ge=1)
     ci_timeout_minutes: int = Field(60, ge=1)
     lease_seconds: int = Field(60, ge=5)
@@ -195,6 +197,9 @@ class Config(Strict):
     repo: str = Field(pattern=r"^[\w.-]+/[\w.-]+$")
     base_branch: str = "main"
     data_dir: Path = Path("var")
+    # A directory with one file for each agent that may run on this machine at a time. The
+    # projects that name the same directory share them.
+    agent_slots: Path | None = None
     gitea: Gitea
     # Commit-status contexts, exactly as Gitea shows them on a commit.
     required_checks: list[str] = Field(min_length=1)
@@ -253,6 +258,8 @@ def load_config(path: Path) -> Config:
     config = Config.model_validate(yaml.safe_load(path.read_text()))
     root = path.resolve().parent
     changed: dict[str, Any] = {"data_dir": root / config.data_dir}
+    if config.agent_slots:
+        changed["agent_slots"] = root / config.agent_slots
     if config.backups:
         folder = root / config.backups.dir
         changed["backups"] = config.backups.model_copy(update={"dir": folder})

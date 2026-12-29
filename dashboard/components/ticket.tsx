@@ -17,6 +17,7 @@ export function Ticket({ project, task }: { project: string; task: Task }) {
         {headline(task)}
         {task.paused ? ", paused" : ""}
       </p>
+      {task.waits_for && <p className="small">Waits for {task.waits_for}</p>}
       <p className="small">
         <Since at={task.updated_at} /> since the last step, {money(task.cost_usd)} spent
       </p>

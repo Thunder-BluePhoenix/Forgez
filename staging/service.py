@@ -61,7 +61,7 @@ class Service:
 
     def _work(self, job: Job) -> None:
         self._save(job)
-        name = f"{release_key(job['id'])}-{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
+        name = f"{release_key(job['id'])}-{datetime.now(UTC):%Y%m%dT%H%M%S.%fZ}"
         log.info("%s: deploying %s", name, job["sha"][:10])
         done, lost = threading.Event(), threading.Event()
 
