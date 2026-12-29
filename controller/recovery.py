@@ -77,6 +77,7 @@ def _match(engine: Engine, task: Task, head: str | None, pull: dict[str, Any] | 
             why = f"pull request #{pull['number']} for it was merged by {who} after the backup"
             store.move(task, State.CANCELLED, reason=why, **link)
             return f"cancelled this draft, because {why}"
+        link["merge_sha"] = pull.get("merge_commit_sha")
         store.move(task, State.MERGED, actor=who, reason=f"merged by {who}, found in Gitea", **link)
         return f"already merged by {who}; now MERGED"
     if state is State.DRAFT:

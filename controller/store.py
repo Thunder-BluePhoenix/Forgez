@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   updated_at REAL NOT NULL,
   failure_mark TEXT NOT NULL DEFAULT '',
   same_failures INTEGER NOT NULL DEFAULT 0,
+  merge_sha TEXT,
   -- Files and directories that this task changes, from the lead's plan and its own commits.
   files TEXT NOT NULL DEFAULT '[]'
 );
@@ -166,6 +167,7 @@ ADDED_COLUMNS = (
     ("projects", "halted", "TEXT NOT NULL DEFAULT ''"),
     ("tasks", "failure_mark", "TEXT NOT NULL DEFAULT ''"),
     ("tasks", "same_failures", "INTEGER NOT NULL DEFAULT 0"),
+    ("tasks", "merge_sha", "TEXT"),
     ("attempts", "profile", "TEXT NOT NULL DEFAULT ''"),
     ("attempts", "billing", "TEXT NOT NULL DEFAULT 'api'"),
     ("attempts", "verdict", "TEXT CHECK (verdict IN ('good', 'bad'))"),
@@ -545,6 +547,9 @@ class Store:
                 (task_id, scope_digest(task), approver, "approved", self.clock()),
             )
             return task
+
+    def approvals(self, task_id: int) -> list[dict[str, Any]]:
+        return self._all("SELECT * FROM approvals WHERE task_id=? ORDER BY id", task_id)
 
     def scope_is_approved(self, task: Task) -> bool:
         rows = self._all(

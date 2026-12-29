@@ -12,11 +12,12 @@ import json
 import logging
 import secrets
 import time
+from collections import Counter
 from collections.abc import Callable
 from typing import Annotated, Any
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -24,10 +25,12 @@ from adapters.gitea import normalize, signature_ok
 from adapters.omp import activity
 from controller.config import QA_CHECK, Access, Config
 from controller.engine import Engine
+from controller.knowledge import Hit, Index, ItemKind, KnowledgeError
 from controller.release_api import add_release_routes
 from controller.report import report
 from controller.service import STALL_SECONDS
 from controller.store import Conflict, NotFound, Store, Task, task_key
+from controller.workspace import GitError
 
 log = logging.getLogger("forgez.api")
 
@@ -60,6 +63,19 @@ class Retry(Body):
 def view(task: Task) -> dict[str, Any]:
     parsed = {name: json.loads(task[name]) for name in ("acceptance", "files")}
     return {**task, **parsed, "key": task_key(task["id"])}
+
+
+def hit_view(hit: Hit) -> dict[str, Any]:
+    return {
+        "id": hit.item.id,
+        "kind": hit.item.kind,
+        "title": hit.item.title,
+        "source": hit.item.source,
+        "heading": hit.heading,
+        "lines": hit.lines,
+        "snippet": hit.snippet,
+        "because": hit.because,
+    }
 
 
 def create_app(
@@ -334,6 +350,50 @@ def create_app(
         return {
             "last_id": store.last_audit_id(),
             "entries": [] if after is None else store.audit_after(after, AUDIT_PAGE),
+        }
+
+    # Project knowledge. It includes source code, so it needs more than read access.
+
+    def known(who: Worker) -> Index:
+        if config.knowledge is None:
+            raise NotFound("project knowledge is off; add a knowledge section to the config")
+        try:
+            return engine.knowledge.for_person(config.operators[who].access)
+        except (KnowledgeError, GitError, OSError) as error:
+            raise HTTPException(502, f"the knowledge cannot be read: {error}") from error
+
+    Known = Annotated[Index, Depends(known)]
+
+    @app.get("/knowledge")
+    def knowledge(index: Known) -> dict[str, Any]:
+        """What is in it, and what was left out and why."""
+        return {
+            "commit": index.commit,
+            "items": dict(Counter(item.kind for item in index.items.values())),
+            "left_out": [{"item": one.item, "why": one.why} for one in index.left_out],
+        }
+
+    @app.get("/knowledge/search")
+    def search_knowledge(
+        index: Known,
+        q: Annotated[str, Query(min_length=1, max_length=2000)],
+        kind: ItemKind | None = None,
+        limit: Annotated[int, Query(ge=1, le=50)] = 10,
+    ) -> dict[str, Any]:
+        return {"commit": index.commit, "hits": [hit_view(h) for h in index.search(q, kind, limit)]}
+
+    @app.get("/knowledge/items/{item_id:path}")
+    def knowledge_item(item_id: str, index: Known) -> dict[str, Any]:
+        item = index.items.get(item_id)
+        if item is None:
+            raise NotFound(f"no {item_id} in commit {index.commit[:10]}")
+        return {
+            "id": item.id,
+            "kind": item.kind,
+            "title": item.title,
+            "source": item.source,
+            "text": item.text,
+            "links": index.links.get(item.id, {}),
         }
 
     add_release_routes(app, engine.releases, need, staging_token)
