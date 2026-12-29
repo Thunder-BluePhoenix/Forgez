@@ -4,7 +4,8 @@ ForgeZ is an automated software factory. This repository holds its controller, w
 approved task through failing tests, an implementation, CI, bounded repairs, an independent QA check
 and human review. It also holds the [Frappe Bench test environment](infra/bench/README.md) that CI
 runs in. Agents run in Oh My Pi (OMP) and code lives in Gitea. You drive it from Discord, a
-[web dashboard](dashboard/README.md) or its HTTP API.
+[web dashboard](dashboard/README.md) or its HTTP API. A [Frappe app](apps/software_factory/README.md)
+adds requirements and traceability on a Frappe site.
 
 ## How a task moves
 
@@ -355,6 +356,7 @@ api localhost:8080/tasks/1            # state, attempts, cost and audit trail
 | `POST /tasks/{id}/request-review` | Ask the reviewers in Gitea to look at a commit that passed CI. |
 | `POST /project/pause`, `/resume` | The same as for a task, for every task. |
 | `POST /project/halt` | Emergency stop: end every run now, and start none until `/project/resume`. |
+| `POST /tasks` with a `reference` | Your own name for the task. Asking again with the same one returns the same task. |
 | `GET /metrics` | Queue, leases, CI age, machine, delivery and backup age, now. |
 | `GET /report` | Each task's duration, first-pass CI, repairs, review time, cost and tokens. |
 | `GET /models` | For each role: its models, their results and bill, and which is next. |
