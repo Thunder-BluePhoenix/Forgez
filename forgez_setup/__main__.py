@@ -120,6 +120,7 @@ def setup(ask: bool) -> None:
         host.install_units()
         for unit in SERVICES + (["forgez-discord"] if config.discord else []):
             host.start(unit)
+        host.restart_projects()
         host.run("systemctl", "start", "forgez-backup")
 
     healthy = check()

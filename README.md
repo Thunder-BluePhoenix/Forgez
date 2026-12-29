@@ -38,6 +38,13 @@ A task that needs a person stops in `BLOCKED` or `ESCALATED`.
   tells the controller to look; it decides from the status of the task's current commit.
 - **Cancelled is not broken.** Gitea reports a cancelled job as a failed commit status. The
   controller reads the job itself and stops for a person instead of repairing.
+- **One task per file.** The lead names the files a task will change. Until that task is merged or
+  cancelled, others that need one of them wait. They then start from the merged result. Unrelated
+  tasks run side by side, up to `concurrent_writers`. If an agent changes a file that another task
+  holds, its work is rejected.
+- **A budget for the month.** With `max_cost_per_month_usd`, a run starts only if all its task may
+  still spend fits in what is left, after what running agents may use. The month follows the
+  machine's clock. Prices are the ones OMP reports, also for a subscription.
 - **The agent cannot push.** It works in a throwaway checkout with no Git credentials. The
   controller checks the files, then commits and pushes from its own clone.
 
@@ -131,7 +138,8 @@ pip install -e '.[dev]'
    put an HTTPS proxy in front of it if Gitea runs on another machine.
 
 To keep it running on a server, with restarts, alerts and backups, follow
-[the operating guide](infra/host/README.md).
+[the operating guide](infra/host/README.md). It also shows how to add
+[more products](infra/host/README.md#several-projects).
 
 ### Models and sign-in
 
@@ -276,7 +284,10 @@ Each operator has an access level: `read`, `work` or `approve`. See
 - The controller cannot tell *why* the first tests fail. The Bench workflow reports a broken
   environment as its own check, listed in `infra_checks`. Read the tests during review.
 - If the controller is killed during a run, only the model calls that had finished are counted.
-- One controller process serves one repository.
+- One controller process serves one repository. For more products, run
+  [several projects](infra/host/README.md#several-projects) on one machine.
+- A merged task is not merged into the branches of tasks that already have commits. If you change
+  `main` yourself, a pull request may need you to resolve a conflict.
 
 ## Tests
 

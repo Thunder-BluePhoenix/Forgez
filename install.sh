@@ -43,6 +43,12 @@ linux() {
 	if [ -e /var/lib/forgez/data/forgez.db ]; then
 		systemctl start forgez-backup || fail "the backup before the update did not work"
 	fi
+	for project in /etc/forgez/projects/*/; do
+		[ -d "$project" ] || continue
+		project=$(basename "$project")
+		[ ! -e "/var/lib/forgez-$project/data/forgez.db" ] || systemctl start "forgez-backup@$project" ||
+			fail "the backup of $project before the update did not work"
+	done
 	[ -d "$home/.git" ] || git init -q "$home"
 	git -C "$home" fetch -q "$source" "$ref" || fail "could not download ForgeZ"
 	git -C "$home" checkout -q --detach FETCH_HEAD || fail "you changed files in $home, see above"

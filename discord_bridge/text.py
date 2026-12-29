@@ -133,6 +133,8 @@ def status(task: Task, project_paused: bool) -> str:
         lines[-1] += ", and the whole project is paused"
     if task["reason"]:
         lines.append(f"Reason: {safe(task['reason'])}")
+    if task["waits_for"]:
+        lines.append(f"Waits for {safe(task['waits_for'])}")
     if task["attempts"]:
         attempt = task["attempts"][-1]
         lines.append(
@@ -153,6 +155,9 @@ def status(task: Task, project_paused: bool) -> str:
 
 def overview(tasks: list[Task], project: dict[str, Any], thread: dict[int, int | None]) -> str:
     lines = [f"**{safe(project['id'])}** is {'paused' if project['paused'] else 'running'}."]
+    month = project["month"]
+    budget = f" of ${month['budget_usd']:.2f}" if month["budget_usd"] is not None else ""
+    lines[0] += f" ${month['spent_usd']:.2f}{budget} spent this month."
     if project["halted"]:
         lines.append(f"No agent runs: {safe(project['halted'])}.")
     active = [task for task in tasks if task["state"] not in TERMINAL]
@@ -160,7 +165,7 @@ def overview(tasks: list[Task], project: dict[str, Any], thread: dict[int, int |
         lines.append("No open tasks. Start one with `/forge_task`.")
     for task in reversed(active):
         link = f" <#{thread[task['id']]}>" if thread.get(task["id"]) else ""
-        paused = " (paused)" if task["paused"] else ""
+        paused = " (paused)" if task["paused"] else " (waiting)" if task["waits_for"] else ""
         line = f"- {task['key']} `{task['state']}`{paused} {safe(task['title'], 80)}{link}"
         if len("\n".join([*lines, line])) > LIMIT - 40:
             lines.append("- …and older tasks")

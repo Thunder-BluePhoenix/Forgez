@@ -1,4 +1,4 @@
-import type { AuditEntry, Kind, QaReport, State, Task } from "./types";
+import type { AuditEntry, Kind, Month, QaReport, State, Task } from "./types";
 
 /** The stations every task passes, in order. */
 export const STATIONS = ["Approval", "Brief", "Tests", "Build", "CI", "QA", "Review"] as const;
@@ -111,7 +111,7 @@ export function headline(task: Task): string {
     case "CANCELLED":
       return "Cancelled";
     default:
-      return "Waiting for an agent";
+      return task.waits_for ? "Waiting" : "Waiting for an agent";
   }
 }
 
@@ -129,6 +129,9 @@ export const sentence = (text: string) => text.charAt(0).toUpperCase() + text.sl
 
 export const money = (value: number) =>
   value.toLocaleString("en-US", { style: "currency", currency: "USD" });
+
+export const monthly = ({ budget_usd, spent_usd }: Month) =>
+  `${money(spent_usd)}${budget_usd === null ? "" : ` of ${money(budget_usd)}`} spent this month`;
 
 export const count = (value: number) =>
   value.toLocaleString("en-US", { notation: value < 10_000 ? "standard" : "compact" });

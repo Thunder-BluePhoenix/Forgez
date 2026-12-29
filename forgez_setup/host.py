@@ -240,6 +240,14 @@ def install_units() -> None:
     run("systemctl", "daemon-reload")
 
 
+def restart_projects() -> None:
+    """Give the other projects on this machine the new code too, if they are running."""
+    kinds = [f"forgez-{kind}@*.service" for kind in ("controller", "discord")]
+    listed = run("systemctl", "list-units", "--state=active", "--plain", "--no-legend", *kinds)
+    for line in listed.splitlines():
+        run("systemctl", "restart", line.split()[0])
+
+
 def start(unit: str) -> None:
     run("systemctl", "enable", unit)
     try:

@@ -4,11 +4,30 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+
+
+def _inside(value: str) -> str:
+    path = PurePosixPath(value.removesuffix("/**"))
+    if path.is_absolute() or ".." in path.parts or "*" in str(path):
+        raise ValueError("name a file or directory in the repository, without wildcards")
+    return str(path)
+
+
+RepoPath = Annotated[Text, AfterValidator(_inside)]
 FENCED = re.compile(r"```(?:json)?\s*\n(.*?)\n\s*```", re.DOTALL)
 
 
@@ -21,6 +40,14 @@ class Plan(Answer):
 
     decision: Literal["ready", "ask"]
     message: Text
+    # What the task will change. Tasks that name the same files take turns.
+    files: list[RepoPath] = Field([], max_length=50)
+
+    @model_validator(mode="after")
+    def _names_files(self) -> Plan:
+        if self.decision == "ready" and not self.files:
+            raise ValueError("files must name what the task will change")
+        return self
 
 
 class Ruling(Answer):

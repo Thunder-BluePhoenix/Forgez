@@ -57,7 +57,8 @@ class Retry(Body):
 
 
 def view(task: Task) -> dict[str, Any]:
-    return {**task, "key": task_key(task["id"]), "acceptance": json.loads(task["acceptance"])}
+    parsed = {name: json.loads(task[name]) for name in ("acceptance", "files")}
+    return {**task, **parsed, "key": task_key(task["id"])}
 
 
 def create_app(
@@ -191,8 +192,12 @@ def create_app(
 
     @app.get("/tasks")
     def index(_: Reader) -> list[dict[str, Any]]:
-        stopped_in = store.stopped_in()
-        return [view(t) | {"stopped_in": stopped_in.get(t["id"])} for t in store.tasks()]
+        stopped_in, waits_for = store.stopped_in(), store.waits_for()
+        return [
+            view(t)
+            | {"stopped_in": stopped_in.get(t["id"]), "waits_for": waits_for.get(t["id"], "")}
+            for t in store.tasks()
+        ]
 
     @app.get("/tasks/{task_id}")
     def show(task_id: int, _: Reader) -> dict[str, Any]:
@@ -200,7 +205,12 @@ def create_app(
             {k: v for k, v in attempt.items() if k != "lease_token"}
             for attempt in store.attempts(task_id)
         ]
-        return {**view(store.task(task_id)), "attempts": attempts, "audit": store.audit(task_id)}
+        return {
+            **view(store.task(task_id)),
+            "waits_for": store.waits_for().get(task_id, ""),
+            "attempts": attempts,
+            "audit": store.audit(task_id),
+        }
 
     @app.get("/tasks/{task_id}/pull")
     def pull(task_id: int, _: Reader) -> dict[str, Any]:
@@ -267,7 +277,7 @@ def create_app(
 
     @app.get("/project")
     def project(_: Reader) -> dict[str, Any]:
-        return store.project(config.project)
+        return store.project(config.project) | {"month": store.month(config.project)}
 
     @app.post("/project/pause")
     def pause_project(who: Worker) -> dict[str, Any]:
