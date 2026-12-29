@@ -45,6 +45,7 @@ models:
   openai-subscription:             # a login made with "omp login"; see README.md
     model: openai-codex/gpt-6.2-sol
     agent_dir: ~/.forgez/openai
+    billing: subscription          # or local; without it, a run counts as paid by use
   openai-key:
     model: openai/gpt-6.2-sol
     credential_env: [OPENAI_API_KEY]
@@ -56,6 +57,22 @@ roles:
   test_writer: openai-subscription
   developer: anthropic-key
   qa: openai-subscription          # checks each green commit before a person does
+
+# Uncomment to let other models take over, or to choose by results and cost. Only the models
+# listed here and under roles are ever used. README.md, "Choosing between models", explains it.
+# routing:
+#   roles:
+#     lead: {fallback: [openai-key]}
+#     test_writer: {fallback: [openai-key]}
+#     qa: {fallback: [openai-key]}
+#     developer:
+#       fallback: [local]          # a profile under models
+#       choose: results            # or order: the first one that works
+#       switch_after: 2            # bad results in a row before the next model takes the task
+#   rest_minutes: 15               # after a provider failed
+#   min_results: 5                 # for choose: results, before models are compared
+#   min_good_rate: 0.8
+#   window_days: 90
 
 omp:
   command: [omp]

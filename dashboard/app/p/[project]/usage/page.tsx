@@ -3,17 +3,18 @@ import Link from "next/link";
 
 import { Shell } from "@/components/shell";
 import { get, open } from "@/lib/controller";
-import type { Metrics, Month, Report, Task } from "@/lib/types";
-import { count, isOpen, money, monthly, plural, span } from "@/lib/words";
+import type { Metrics, ModelRecord, Models, Month, Report, Task } from "@/lib/types";
+import { count, isOpen, money, monthly, plural, ROLE, span } from "@/lib/words";
 
 export const metadata: Metadata = { title: "Usage" };
 
 export default async function Usage({ params }: { params: Promise<{ project: string }> }) {
   const { project } = await params;
   const opened = await open(project);
-  const [report, metrics] = await Promise.all([
+  const [report, metrics, models] = await Promise.all([
     get<Report>(project, "/report"),
     get<Metrics>(project, "/metrics"),
+    get<Models>(project, "/models"),
   ]);
   const judged = report.tasks.filter((task) => task.first_pass !== null);
   const merged = report.tasks.filter((task) => task.seconds !== null);
@@ -39,9 +40,23 @@ export default async function Usage({ params }: { params: Promise<{ project: str
         <Spent project={project} tasks={opened.tasks} />
       </section>
 
+      <section>
+        <h2>Models in each role</h2>
+        <p className="small">
+          The last {models.window_days} days. A result is good if CI, QA and the lead found nothing
+          wrong with it; for the lead, if its answer could be used. Billed is only what is paid by
+          use, and includes bad runs.
+        </p>
+        <div className="roles">
+          {models.roles.map((role) => (
+            <Role key={role.role} role={role} />
+          ))}
+        </div>
+      </section>
+
       <div className="two">
         <section>
-          <h2>Models</h2>
+          <h2>Tokens</h2>
           <table>
             <thead>
               <tr>
@@ -116,6 +131,60 @@ export default async function Usage({ params }: { params: Promise<{ project: str
       </div>
     </Shell>
   );
+}
+
+function Role({ role }: { role: Models["roles"][number] }) {
+  const choice = role.models.length > 1;
+  return (
+    <div>
+      <table>
+        <caption>{ROLE[role.role]}</caption>
+        <thead>
+          <tr>
+            <th>Model</th>
+            <th>Good</th>
+            <th>Billed</th>
+            <th>Per good one</th>
+          </tr>
+        </thead>
+        <tbody>
+          {role.models.map((model) => (
+            <tr key={`${model.profile} ${model.model}`}>
+              <th scope="row">
+                {model.model}
+                <span className="small">
+                  {standing(model, choice && model.approved && model.profile === role.next)}
+                </span>
+              </th>
+              <td>
+                {model.good + model.bad ? `${model.good} of ${model.good + model.bad}` : "None yet"}
+              </td>
+              <td>{money(model.billed_usd)}</td>
+              <td>{model.billed_per_good_usd === null ? "–" : money(model.billed_per_good_usd)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {choice && role.why && (
+        <p className="small">
+          The next new task goes to {role.next}: {role.why}.
+        </p>
+      )}
+    </div>
+  );
+}
+
+const BILLING = { api: "Paid by use", subscription: "Subscription", local: "Your own machine" };
+
+function standing(model: ModelRecord, next: boolean): string {
+  if (!model.billing) return "No longer used";
+  return [
+    BILLING[model.billing],
+    model.resting && "resting after a provider failure",
+    next && "next in line",
+  ]
+    .filter(Boolean)
+    .join(", ");
 }
 
 function ThisMonth({ month }: { month: Month }) {

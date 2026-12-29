@@ -92,6 +92,18 @@ def test_missing_model_credentials_are_named(files: Path) -> None:
     ]
     assert settings.missing_models(config, signed_in=True) == []
 
+    data = config.model_dump()
+    data["models"]["local"] = {"model": "lab/small", "billing": "local"}
+    data["routing"] = {"roles": {"developer": {"fallback": ["local", "openai-key"]}}}
+    config = type(config).model_validate(
+        data
+        | {
+            "models": data["models"]
+            | {"openai-key": {"model": "openai/other", "credential_env": ["OPENAI_API_KEY"]}}
+        }
+    )
+    assert settings.missing_models(config, signed_in=True) == ["openai/other"]
+
 
 def discord_api(request: httpx.Request) -> httpx.Response:
     if request.headers["Authorization"] != f"Bot {'t' * 30}":

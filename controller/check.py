@@ -14,10 +14,9 @@ MAX_COST_USD = 0.25
 
 
 def check_models(config: Config, runner: AgentRunner) -> bool:
-    """Run each role's model in the real sandbox and print the outcome."""
+    """Run each model a role may use in the real sandbox and print the outcome."""
     good = True
-    for name in dict.fromkeys(config.roles.model_dump().values()):
-        profile = config.models[name]
+    for name, profile in config.used_models.items():
         with tempfile.TemporaryDirectory(dir=config.data_dir, prefix="check-") as scratch:
             workdir = Path(scratch, "work").resolve()
             workdir.mkdir()

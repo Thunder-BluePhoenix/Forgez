@@ -169,8 +169,7 @@ def main() -> None:
         with os.fdopen(os.open(env, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
             out.writelines(f"{key}={value}\n" for key, value in values.items())
 
-    in_use = [config.models[profile] for profile in config.roles.model_dump().values()]
-    logins = any(profile.agent_dir for profile in in_use)
+    logins = any(profile.agent_dir for profile in config.used_models.values())
     print(
         STEPS.format(
             folder=folder,
