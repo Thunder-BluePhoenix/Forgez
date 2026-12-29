@@ -73,6 +73,16 @@ alerts:
   min_free_memory_mb: 1024
   max_load_per_cpu: 4
 
+# What agents can look up: merged work orders, decisions, links between files and these folders.
+# Remove the section to turn it off. See README.md.
+knowledge:
+  exclude: []                      # files of the repository to leave out
+  folders: []
+  # - name: accounting-rules       # text files only, and never a folder with secrets
+  #   path: /srv/forgez/accounting
+  #   roles: [lead, developer]     # agents that may see it; without this, all of them
+  #   access: work                 # what a person needs to find it through the API
+
 # Uncomment on the machine that runs ForgeZ. See infra/host/README.md.
 # backups:
 #   dir: /var/backups/forgez

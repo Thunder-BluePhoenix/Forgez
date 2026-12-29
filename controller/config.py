@@ -164,6 +164,41 @@ class Operator(Strict):
     access: Access = Access.APPROVE
 
 
+RoleName = Literal["lead", "test_writer", "developer", "qa"]
+
+
+class KnowledgeFolder(Strict):
+    """Documents from outside the repository that agents may use. Listing one approves it."""
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]*$")
+    path: Path
+    # The agents that may see it. Their model's provider then gets its text.
+    roles: list[RoleName] = ["lead", "test_writer", "developer", "qa"]
+    # What a person needs to find it through the API.
+    access: Access = Access.WORK
+
+    @field_validator("name")
+    @classmethod
+    def _not_the_repo(cls, value: str) -> str:
+        if value == "repo":
+            raise ValueError("'repo' stands for the repository; choose another name")
+        return value
+
+
+class Knowledge(Strict):
+    """What agents can look up besides their checkout. See README.md."""
+
+    # Files of the repository to leave out. Agents still see them in their checkout.
+    exclude: list[str] = []
+    folders: list[KnowledgeFolder] = []
+
+    @model_validator(mode="after")
+    def _names(self) -> Knowledge:
+        if len({folder.name for folder in self.folders}) < len(self.folders):
+            raise ValueError("two knowledge folders have the same name")
+        return self
+
+
 class Discord(Strict):
     """Settings for the Discord bridge. The controller itself does not use them."""
 
@@ -201,6 +236,7 @@ class Config(Strict):
     discord: Discord | None = None
     alerts: Alerts = Alerts()
     backups: Backups | None = None
+    knowledge: Knowledge | None = None
 
     @field_validator("operators", mode="before")
     @classmethod
@@ -243,6 +279,14 @@ def load_config(path: Path) -> Config:
     if config.backups:
         folder = root / config.backups.dir
         changed["backups"] = config.backups.model_copy(update={"dir": folder})
+    if config.knowledge:
+        folders = []
+        for item in config.knowledge.folders:
+            path, data = (root / item.path.expanduser()).resolve(), changed["data_dir"].resolve()
+            if path.is_relative_to(data) or data.is_relative_to(path):
+                raise ValueError(f"knowledge folder {item.name!r} overlaps data_dir")
+            folders.append(item.model_copy(update={"path": path}))
+        changed["knowledge"] = config.knowledge.model_copy(update={"folders": folders})
     return config.model_copy(update=changed)
 
 

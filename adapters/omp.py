@@ -56,6 +56,7 @@ class RunSpec:
     max_seconds: int
     max_cost_usd: float
     tools: tuple[str, ...] | None = None  # None: the tools in the config
+    read_only: tuple[Path, ...] = ()  # what the agent may read besides its checkout
 
 
 @dataclass
@@ -182,6 +183,8 @@ class OmpRunner:
         wrap += ["--bind", str(self._home(spec)), str(self._home(spec))]
         if spec.profile.agent_dir:
             wrap += ["--bind", str(spec.profile.agent_dir), str(spec.profile.agent_dir)]
+        for extra in spec.read_only:
+            wrap += ["--ro-bind", str(extra), str(extra)]
         return [
             *wrap,
             "--bind",

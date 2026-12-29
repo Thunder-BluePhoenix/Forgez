@@ -129,6 +129,35 @@ and they can read the model credential they run with. With a subscription that i
 only a key you can cap and revoke. On macOS there is no `bubblewrap`: set
 `mode: none` and `i_accept_no_isolation: true` only for trusted, disposable work.
 
+## Project knowledge
+
+With a `knowledge` section in `project.yaml`, each agent can look up what the project already knows
+before it decides something. Next to its checkout it gets a read-only directory:
+
+- `requirements/`: each merged work order, with its criteria, the lead's and people's decisions, what
+  QA checked, and the files it changed.
+- `documents/`: text files from the `folders` you list. Listing a folder approves it.
+- `links.md`: one line for each file, with the work orders that changed it, its tests, the files that
+  use it and the documents that name it.
+
+The prompt also names the items closest to the work order. The agent searches the rest with its
+normal tools.
+
+- **The right version.** An agent sees only what is part of the commit it works on. Unmerged and
+  cancelled work is never included, and a work order that was reverted says so.
+- **Where it comes from.** Each work order names who approved and merged it, and the commit. Each
+  document has its checksum. `knowledge.md` in the run's output is what the agent was pointed to.
+- **Who sees it.** `roles` limits a folder to some agents. The provider of their model receives the
+  text, so list only what may go there. `access` limits it for people.
+- **Secrets stay out.** Files with names like `.env` or `site_config.json`, and anything with text that
+  looks like a key or a password, are left out as a whole. `GET /knowledge` lists them with the
+  reason. The check knows common formats, not every secret, so do not list a folder that holds some.
+  It also does not remove a secret that is in the repository: agents see their whole checkout.
+
+Only text files are read, so export Word and PDF files to Markdown or text first. The index is made in
+memory for each run and is not stored. If it cannot be made, the run goes on without it. An alert
+follows if that keeps happening.
+
 ## Discord
 
 The bridge in `discord_bridge/` is a separate process. It holds the bot token, passes commands to the
@@ -213,6 +242,9 @@ api localhost:8080/tasks/1            # state, attempts, cost and audit trail
 | `GET /metrics` | Queue, leases, CI age, machine, delivery and backup age, now. |
 | `GET /report` | Each task's duration, first-pass CI, repairs, review time, cost and tokens. |
 | `GET /alerts?after={id}` | Open alerts, and those raised and cleared after that one. |
+| `GET /knowledge` | What the project knows on the base branch, and what was left out and why. |
+| `GET /knowledge/search?q={words}` | The closest work orders, files and documents. Takes `kind` and `limit`. |
+| `GET /knowledge/items/{id}` | One of them, with its text, origin and links. |
 | `POST /sessions`, `DELETE /sessions/current` | Trade an operator token for a 14-day session token, and end it. |
 | `GET /tasks/{id}/pull` | The checks, files and reviews that Gitea has for the task's pull request. |
 | `GET /healthz` | `200` while the engine moves, else `503`. Needs no token. |
@@ -227,6 +259,7 @@ database, see [the operating guide](infra/host/README.md#back-up-and-restore).
 
 Each operator has an access level: `read`, `work` or `approve`. See
 [who may do what](dashboard/README.md#who-may-do-what). A command above it is answered with `403`.
+The `/knowledge` calls need `work`, because they show source code.
 
 ## Known limits
 
@@ -235,6 +268,8 @@ Each operator has an access level: `read`, `work` or `approve`. See
   environment as its own check, listed in `infra_checks`. Read the tests during review.
 - If the controller is killed during a run, only the model calls that had finished are counted.
 - One controller process serves one repository.
+- Links between files come from Python imports, dotted names and paths in documents. JavaScript
+  imports are not followed.
 
 ## Tests
 
