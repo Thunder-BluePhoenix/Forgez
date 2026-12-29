@@ -77,7 +77,7 @@ def test_nothing_that_exists_is_replaced(tmp_path: Path) -> None:
     assert not (tmp_path / "projects/other").exists()
 
 
-@pytest.mark.parametrize("name", ["Adhyayan", "../up", "a--b", "-a", "a" * 25])
+@pytest.mark.parametrize("name", ["Adhyayan", "../up", "a--b", "-a", "a" * 25, "runner"])
 def test_unusable_names_are_refused(tmp_path: Path, name: str) -> None:
     assert add(tmp_path, f"./{name}" if name.startswith("-") else name).returncode == 2
     assert not (tmp_path / "projects").exists()

@@ -14,6 +14,7 @@ it.
 | `ci/run_browser_tests.sh` | Runs the app's browser tests against a running site |
 | `ci/report.py` | Decides the result and writes the report |
 | `runner-config.yaml` | Settings for the Gitea Runner that serves the `forge-bench` label |
+| `runner-config-erpnext.yaml` | The same, with the image that includes ERPNext |
 
 ## Set up
 
@@ -138,9 +139,9 @@ another package, it is exit 2, because only a person can add packages to the ima
 
 1. Add `required_apps = ["erpnext"]` to the app's `hooks.py`. The job installs ERPNext on the site
    only for apps that ask for it. An image without it gives exit 2.
-2. Use the ERPNext image for the runner: change the image in the label and in `FORGEZ_IMAGE` in
-   `runner-config.yaml`. If other projects use the plain image, give this runner another label, such
-   as `forge-bench-erpnext`, and use it for `runs-on` in the app's workflow.
+2. Start the project's runner with `runner-config-erpnext.yaml`. It has the same label, so the workflow
+   stays as it is. Register the runner for this project's repository only, or it takes jobs of projects
+   that use the plain image. `forgez project add NAME --erpnext` does both steps for a new app.
 
 The site has one company, "Forge Test Company" (FTC, USD, standard chart of accounts), and no
 customers, items or transactions. Use the ERPNext major release that your real site uses. The build

@@ -98,7 +98,8 @@ curl -fsSL https://raw.githubusercontent.com/Thunder-BluePhoenix/Forgez/main/ins
 irm https://raw.githubusercontent.com/Thunder-BluePhoenix/Forgez/main/install.ps1 | iex
 ```
 
-It asks for your name, your model keys or ChatGPT sign-in, and Discord if you want it. Then it installs
+It asks for your name, your model keys or ChatGPT sign-in, and whether you want Discord and a staging
+site. Then it installs
 and starts everything: Gitea with a protected pilot repository, the test runner and
 its Frappe Bench image, OMP, the controller, the web dashboard and daily backups. The first time takes
 10 to 30 minutes. On a Mac or Windows, ForgeZ runs in a small Ubuntu of its own. If Windows has no WSL
@@ -110,8 +111,10 @@ commands need `sudo` on Ubuntu only:
 | Command | Effect |
 | --- | --- |
 | `forgez setup` | Finishes a setup that stopped, or adds a key, a sign-in or Discord |
-| `forgez check` | Shows what works, what does not and what to do next |
-| `forgez sign-in` | Shows your Gitea password and dashboard token |
+| `forgez setup --staging` | Also prepares a [staging site](infra/staging/README.md#one-command), where each merge is installed for you to try |
+| `forgez project add NAME` | Adds [another product](infra/host/README.md#several-projects), with everything it needs |
+| `forgez check` | Shows what works, what does not and what to do next, for each product |
+| `forgez sign-in` | Shows your passwords and dashboard token |
 | `forgez logs` | Shows the last messages of the controller, or of the service you name |
 | `forgez update` | Makes a backup, then gets and starts the newest ForgeZ |
 | `forgez stop`, `forgez start` | On a Mac or Windows, turns the Ubuntu with everything in it off or on |

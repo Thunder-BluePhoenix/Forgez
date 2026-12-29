@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from controller.config import QA_CHECK, Config
+from controller.new_project import read_env
 from forgez_setup import forge, settings
 from forgez_setup.host import SetupError
 from forgez_setup.settings import Answers, Discord
@@ -67,30 +68,30 @@ def files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def test_secrets_are_private_and_survive_a_second_run(files: Path) -> None:
     settings.save_secrets(Answers("asha", anthropic_key="a" * 20))
-    first = settings.read_env(settings.CONTROLLER_ENV)
+    first = read_env(settings.CONTROLLER_ENV)
     assert settings.CONTROLLER_ENV.stat().st_mode & 0o777 == 0o600
     assert len(first["FORGEZ_TOKEN_ASHA"]) > 30 and len(first["GITEA_WEBHOOK_SECRET"]) > 30
     assert not settings.DISCORD_ENV.exists()
 
     discord = Discord("bot-token", 1, 2, 3, 4)
     settings.save_secrets(Answers("asha", openai_key="o" * 20, discord=discord, known=first))
-    second = settings.read_env(settings.CONTROLLER_ENV)
+    second = read_env(settings.CONTROLLER_ENV)
     assert second == first | {"OPENAI_API_KEY": "o" * 20}
     # The bridge gets the operator's token, and nothing of the controller's.
-    assert settings.read_env(settings.DISCORD_ENV) == {
+    assert read_env(settings.DISCORD_ENV) == {
         "DISCORD_BOT_TOKEN": "bot-token",
         "FORGEZ_TOKEN_ASHA": first["FORGEZ_TOKEN_ASHA"],
     }
 
 
-def test_missing_model_credentials_are_named(files: Path) -> None:
+def test_missing_model_credentials_are_named() -> None:
     _, config = project(Answers("asha"))
-    assert len(settings.missing_models(config, signed_in=False)) == 2
-    settings.save_env(settings.CONTROLLER_ENV, ANTHROPIC_API_KEY="a" * 20)
-    assert settings.missing_models(config, signed_in=False) == [
+    assert len(settings.missing_models(config, {}, signed_in=False)) == 2
+    known = {"ANTHROPIC_API_KEY": "a" * 20}
+    assert settings.missing_models(config, known, signed_in=False) == [
         config.models["openai-subscription"].model
     ]
-    assert settings.missing_models(config, signed_in=True) == []
+    assert settings.missing_models(config, known, signed_in=True) == []
 
     data = config.model_dump()
     data["models"]["local"] = {"model": "lab/small", "billing": "local"}
@@ -102,7 +103,7 @@ def test_missing_model_credentials_are_named(files: Path) -> None:
             | {"openai-key": {"model": "openai/other", "credential_env": ["OPENAI_API_KEY"]}}
         }
     )
-    assert settings.missing_models(config, signed_in=True) == ["openai/other"]
+    assert settings.missing_models(config, known, signed_in=True) == ["openai/other"]
 
 
 def discord_api(request: httpx.Request) -> httpx.Response:
@@ -171,12 +172,28 @@ def test_main_is_protected_and_the_webhook_is_added_once() -> None:
     assert sent["hooks"]["config"]["secret"] == "secret"
 
 
-def test_the_runner_config_names_the_image_to_build(monkeypatch: pytest.MonkeyPatch) -> None:
-    config = ROOT / "infra/bench/runner-config.yaml"
-    monkeypatch.setattr(forge, "RUNNER_CONFIG", config)
-    assert (
-        forge.bench_image() == yaml.safe_load(config.read_text())["runner"]["envs"]["FORGEZ_IMAGE"]
+@pytest.mark.parametrize("name", [forge.RUNNER_CONFIG, forge.ERPNEXT_RUNNER_CONFIG])
+def test_a_runner_config_names_the_image_to_build(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setattr(forge, "HOME", ROOT)
+    config = yaml.safe_load((ROOT / "infra/bench" / name).read_text())
+    image = forge.bench_image(name)
+    assert image == config["runner"]["envs"]["FORGEZ_IMAGE"]
+    # "erpnext" in the name is what makes the setup build the image with ERPNext.
+    assert ("erpnext" in image) == (name == forge.ERPNEXT_RUNNER_CONFIG)
+
+
+def test_the_runner_configs_differ_only_in_the_image() -> None:
+    plain, erpnext = (
+        yaml.safe_load((ROOT / "infra/bench" / name).read_text())
+        for name in (forge.RUNNER_CONFIG, forge.ERPNEXT_RUNNER_CONFIG)
     )
+    for config in (plain, erpnext):
+        (label,) = config["runner"].pop("labels")
+        assert label.startswith("forge-bench:docker://")
+        del config["runner"]["envs"]
+    assert plain == erpnext
 
 
 def test_the_installers_are_valid() -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import tarfile
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,7 @@ import pytest
 from adapters.gitea import GiteaClient
 from controller.workspace import Workspace
 from staging.config import StagingConfig
-from staging.deploy import Begin, Deployment, Result
+from staging.deploy import Begin, Deployment, Failed, Result
 from staging.service import Service
 from tests.conftest import git, write
 from tests.test_releases import STAGING, World
@@ -103,7 +104,7 @@ class Staging:
         http.headers["Authorization"] = f"Bearer {STAGING}"
         self.service = Service(self.config.data_dir, http, self.deploy)
 
-    def deploy(self, sha: str, name: str, begin: Begin) -> Result:
+    def deployment(self, name: str, begin: Begin) -> Deployment:
         gitea = self.world.factory.gitea
         client = GiteaClient(
             "http://gitea.test", "products/pilot", "t", httpx.MockTransport(gitea.handle)
@@ -116,7 +117,10 @@ class Staging:
             self.steps.append(step)
             begin(step, can_stop)
 
-        return Deployment(self.config, client, workspace, name, noted, site).run(sha)
+        return Deployment(self.config, client, workspace, name, noted, site)
+
+    def deploy(self, sha: str, name: str, begin: Begin) -> Result:
+        return self.deployment(name, begin).run(sha)
 
     def state(self, **changes: Any) -> dict[str, Any]:
         path = self.bench / "state.json"
@@ -360,3 +364,41 @@ def test_a_step_that_hangs_is_ended(staging: Staging, tmp_path: Path) -> None:
     )
     release = staging.go("one")
     assert release["state"] == "FAILED" and "ran longer than" in release["reason"]
+
+
+def new_bench(staging: Staging) -> None:
+    """The site and the service's files stay. The code in the Bench is gone."""
+    shutil.rmtree(staging.bench / "apps")
+    (staging.bench / "apps").mkdir()
+    (staging.bench / "sites/apps.txt").write_text("frappe\n")
+    (staging.bench / "calls.jsonl").unlink()
+
+
+def test_a_new_bench_gets_the_deployed_version_again(staging: Staging) -> None:
+    staging.go("one")
+    new_bench(staging)
+    staging.deployment("rebuild", lambda *_: None).rebuild()
+    assert staging.code() == "one"
+    assert staging.commands() == ["pip", "build", "migrate", "set-maintenance-mode"]
+    assert staging.state()["maintenance"] is False
+    assert (staging.bench / "sites/apps.txt").read_text() == "frappe\nshop\n"
+    assert staging.go("two")["state"] == "APPROVAL_PENDING"
+
+
+def test_a_site_that_cannot_move_to_a_new_bench_stays_closed(staging: Staging) -> None:
+    staging.go("one")
+    new_bench(staging)
+    staging.state(fail=["migrate"])
+    with pytest.raises(Failed, match="migrate went wrong"):
+        staging.deployment("rebuild", lambda *_: None).rebuild()
+    assert staging.state()["maintenance"] is True
+    # The next merge can still mend it.
+    assert staging.go("two")["state"] == "APPROVAL_PENDING"
+    assert staging.state()["maintenance"] is False
+
+
+def test_a_new_bench_does_not_open_a_site_that_a_failure_closed(staging: Staging) -> None:
+    config = staging.bench / "sites/staging.test/site_config.json"
+    config.write_text('{"maintenance_mode": 1}')
+    staging.deployment("rebuild", lambda *_: None).rebuild()
+    assert staging.commands() == ["migrate"]

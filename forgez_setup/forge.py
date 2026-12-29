@@ -16,6 +16,7 @@ import httpx
 import yaml
 
 from controller.config import QA_CHECK, Config
+from controller.new_project import new_app, read_env
 from forgez_setup.host import (
     ETC,
     HOME,
@@ -23,12 +24,13 @@ from forgez_setup.host import (
     as_user,
     busy,
     create_user,
+    own,
     run,
     tree,
     works,
     write,
 )
-from forgez_setup.settings import CONTROLLER_ENV, SETUP_ENV, SIGN_IN, read_env, save_env
+from forgez_setup.settings import SETUP_ENV, SIGN_IN, save_env
 
 GITEA_IMAGE = (
     "gitea/gitea:28.5.0-rootless"
@@ -45,8 +47,12 @@ ADDRESS_ENV = ETC / "gitea.env"
 DATA = Path("/var/lib/forgez-gitea")
 RUNNER = Path("/usr/local/bin/gitea-runner")
 RUNNER_HOME = Path("/var/lib/forgez-runner")
-RUNNER_CONFIG = HOME / "infra/bench/runner-config.yaml"
-WEBHOOK = "http://127.0.0.1:8080/webhooks/gitea"
+# The runners of further projects. They share one user, which may use Docker.
+RUNNER_HOMES = Path("/var/lib/forgez-runners")
+RUNNER_CONFIG = "runner-config.yaml"
+ERPNEXT_RUNNER_CONFIG = "runner-config-erpnext.yaml"
+WORKFLOW = ".gitea/workflows/bench.yml"
+PILOT = "forge_pilot"
 EVENTS = [
     "pull_request",
     "pull_request_sync",
@@ -145,18 +151,30 @@ def _token(login: str, scopes: str) -> str:
     return _found(gitea("admin", "user", "generate-access-token", *options), r"\b([0-9a-f]{40})\b")
 
 
-def create_accounts(owner: str, bot: str) -> None:
-    """Create the owner's and the bot's account, and one token for each."""
-    listed = {line.split()[1] for line in gitea("admin", "user", "list").splitlines()[1:]}
-    if owner not in listed:
+def accounts() -> set[str]:
+    return {line.split()[1] for line in gitea("admin", "user", "list").splitlines()[1:]}
+
+
+def create_owner(owner: str) -> None:
+    """The owner's account, and the setup's own token for it."""
+    if owner not in accounts():
         password = _create(owner, "--admin")
         write(SIGN_IN, f"Gitea\n  {URL}\n  user: {owner}\n  password: {password}\n", 0o600)
     if not read_env(SETUP_ENV).get("GITEA_TOKEN"):
         save_env(SETUP_ENV, GITEA_TOKEN=_token(owner, "all"))
-    if bot not in listed:
-        _create(bot)
-    if not read_env(CONTROLLER_ENV).get("GITEA_BOT_TOKEN"):
-        save_env(CONTROLLER_ENV, GITEA_BOT_TOKEN=_token(bot, "write:repository,write:issue"))
+
+
+def create_robot(login: str, env: Path, variable: str, scopes: str) -> None:
+    """An account for a program, and its token in the file that the program reads."""
+    if login not in accounts():
+        _create(login)
+    if not read_env(env).get(variable):
+        save_env(env, **{variable: _token(login, scopes)})
+
+
+def create_bot(config: Config, env: Path) -> None:
+    scopes = "write:repository,write:issue"
+    create_robot(config.gitea.bot_user, env, config.gitea.token_env, scopes)
 
 
 class Api:
@@ -194,12 +212,24 @@ def create_repository(api: Api, config: Config) -> None:
     if api.find(f"/repos/{config.repo}") is None:
         options = {"private": True, "default_branch": config.base_branch}
         api.send("POST", f"/orgs/{organization}/repos", name=name, **options)
-    bot = f"/repos/{config.repo}/collaborators/{config.gitea.bot_user}"
-    api.send("PUT", bot, permission="write")
+    let_in(api, config, config.gitea.bot_user, "write")
 
 
-def push_template(url: str, config: Config, owner: str, token: str) -> None:
-    """Fill the new repository with the pilot app."""
+def let_in(api: Api, config: Config, login: str, permission: str) -> None:
+    api.send("PUT", f"/repos/{config.repo}/collaborators/{login}", permission=permission)
+
+
+def workflow(api: Api, config: Config) -> str:
+    """The CI workflow on the base branch, or nothing if there is none."""
+    path = f"/repos/{config.repo}/contents/{WORKFLOW}?ref={config.base_branch}"
+    found = api.find(path)
+    return base64.b64decode(found["content"]).decode() if found else ""
+
+
+def push_template(
+    url: str, config: Config, owner: str, token: str, app: str = PILOT, erpnext: bool = False
+) -> None:
+    """Fill the new repository with the pilot app, or with a new app made from it."""
     login = base64.b64encode(f"{owner}:{token}".encode()).decode()
     env = {
         "GIT_CONFIG_COUNT": "1",
@@ -212,14 +242,18 @@ def push_template(url: str, config: Config, owner: str, token: str) -> None:
         env |= {f"GIT_{role}_NAME": owner, f"GIT_{role}_EMAIL": f"{owner}@forgez.invalid"}
     with tempfile.TemporaryDirectory() as scratch:
         folder = Path(scratch, "app")
-        shutil.copytree(HOME / "templates/forge-pilot", folder)
+        template = HOME / "templates/forge-pilot"
+        if app == PILOT:
+            shutil.copytree(template, folder)
+        else:
+            new_app(app, folder, config.base_branch, erpnext, template)
         run("git", "init", "-q", "-b", config.base_branch, cwd=folder)
         run("git", "add", "--all", cwd=folder)
-        run("git", "commit", "-q", "-m", "Start the pilot app", cwd=folder, env=env)
+        run("git", "commit", "-q", "-m", f"Start {app}", cwd=folder, env=env)
         run("git", "push", f"{url}/{config.repo}.git", config.base_branch, cwd=folder, env=env)
 
 
-def protect(api: Api, config: Config, webhook_secret: str) -> None:
+def protect(api: Api, config: Config, webhook_secret: str, port: int = 8080) -> None:
     """Only a person can merge, and only what CI and QA have passed."""
     repo = f"/repos/{config.repo}"
     if api.find(f"{repo}/branch_protections/{config.base_branch}") is None:
@@ -236,21 +270,23 @@ def protect(api: Api, config: Config, webhook_secret: str) -> None:
             enable_status_check=True,
             status_check_contexts=[*config.required_checks, *config.infra_checks, QA_CHECK],
         )
+    webhook = f"http://127.0.0.1:{port}/webhooks/gitea"
     hooks = api.find(f"{repo}/hooks?limit=50") or []
-    if not any(hook["config"].get("url") == WEBHOOK for hook in hooks):
-        settings = {"url": WEBHOOK, "content_type": "json", "secret": webhook_secret}
+    if not any(hook["config"].get("url") == webhook for hook in hooks):
+        settings = {"url": webhook, "content_type": "json", "secret": webhook_secret}
         hook = {"type": "gitea", "active": True, "events": EVENTS, "config": settings}
         api.send("POST", f"{repo}/hooks", **hook)
 
 
-def bench_image() -> str:
+def bench_image(runner_config: str = RUNNER_CONFIG) -> str:
     """The image that the runner's label names."""
-    labels = yaml.safe_load(RUNNER_CONFIG.read_text())["runner"]["labels"]
+    text = (HOME / "infra/bench" / runner_config).read_text()
+    labels = yaml.safe_load(text)["runner"]["labels"]
     return str(labels[0]).split("docker://", 1)[1]
 
 
-def build_bench() -> None:
-    image, source = bench_image(), tree("infra/bench")
+def build_bench(runner_config: str = RUNNER_CONFIG) -> None:
+    image, source = bench_image(runner_config), tree("infra/bench")
     label = '{{index .Config.Labels "forgez.source"}}'
     if works("docker", "image", "inspect", image):
         if run("docker", "image", "inspect", "--format", label, image).strip() == source:
@@ -262,7 +298,14 @@ def build_bench() -> None:
     run("docker", "build", *options, "--file", folder / "Containerfile", folder)
 
 
-def install_runner(config: Config, url: str) -> None:
+def install_runner(
+    config: Config,
+    url: str,
+    home: Path = RUNNER_HOME,
+    runner_config: str = RUNNER_CONFIG,
+    name: str = "forgez",
+) -> None:
+    """A runner takes the jobs of one repository only."""
     if RUNNER_IMAGE.split("@")[0].split(":")[1] not in _version():
         run("docker", "pull", RUNNER_IMAGE)
         copy = run("docker", "create", RUNNER_IMAGE).split()[-1]
@@ -272,7 +315,8 @@ def install_runner(config: Config, url: str) -> None:
             run("docker", "rm", copy)
         RUNNER.chmod(0o755)
     create_user("forgez-runner", RUNNER_HOME, "docker")
-    registration = RUNNER_HOME / ".runner"
+    own(home, "forgez-runner")
+    registration = home / ".runner"
     if registration.exists():
         known = json.loads(registration.read_text())
         if known["address"] != url:  # Docker has a new address since the last run
@@ -284,14 +328,14 @@ def install_runner(config: Config, url: str) -> None:
     options = [
         "--no-interactive",
         "--config",
-        str(RUNNER_CONFIG),
+        str(HOME / "infra/bench" / runner_config),
         "--instance",
         url,
         "--token",
         token,
     ]
-    register = [str(RUNNER), "register", *options, "--name", "forgez"]
-    run(*as_user("forgez-runner", RUNNER_HOME, *register), private=True)
+    register = [str(RUNNER), "register", *options, "--name", name]
+    run(*as_user("forgez-runner", home, *register), private=True)
 
 
 def _version() -> str:
@@ -303,9 +347,9 @@ def runner_online(api: Api, config: Config) -> bool:
     return any(runner["status"] != "offline" for runner in found.get("runners") or [])
 
 
-def save_dashboard_token(token: str) -> None:
-    """Add how to sign in to the dashboard, once."""
+def add_sign_in(title: str, *lines: str) -> None:
+    """Add how to sign in to something, once."""
     present = SIGN_IN.read_text() if SIGN_IN.exists() else ""
-    if "Dashboard" not in present:
-        text = f"{present}\nDashboard\n  http://localhost:3000\n  token: {token}\n"
-        write(SIGN_IN, text.lstrip(), 0o600)
+    if title not in present.splitlines():
+        text = "".join(f"  {line}\n" for line in lines)
+        write(SIGN_IN, f"{present}\n{title}\n{text}".lstrip(), 0o600)

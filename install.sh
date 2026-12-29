@@ -112,10 +112,10 @@ macos() {
 	if [ -d "$LIMA_HOME/forgez" ]; then
 		"$lima" start --tty=false forgez </dev/null || fail "the virtual machine did not start"
 	else
-		# No folder of the Mac is shared with it, and only the two web pages leave it.
+		# No folder of the Mac is shared with it, and only the web pages and staging sites leave it.
 		"$lima" start --tty=false --name=forgez --cpus=4 --memory=8 --disk=80 \
 			--mount-none --containerd=none \
-			--set '.portForwards = [{"guestPort": 3000}, {"guestPort": 3001}, {"guestIP": "0.0.0.0", "guestIPMustBeZero": false, "proto": "any", "ignore": true}]' \
+			--set '.portForwards = [{"guestPort": 3000}, {"guestPort": 3001}, {"guestPortRange": [3100, 3119], "hostPortRange": [3100, 3119]}, {"guestIP": "0.0.0.0", "guestIPMustBeZero": false, "proto": "any", "ignore": true}]' \
 			template:ubuntu-26.04 </dev/null || fail "the virtual machine did not start"
 	fi
 	"$lima" autostart enable forgez </dev/null ||

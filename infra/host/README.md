@@ -11,7 +11,8 @@ up the databases every day. They need Linux with systemd 254 or newer and Python
 | `forgez-runner.service` | The CI runner, if the one command set up this machine |
 | `forgez-gitea.socket`, `.service` | Gitea on `localhost:3001`, if the one command set up this machine |
 | `forgez-backup.service`, `.timer` | A daily backup of both databases |
-| `forgez-controller@`, `forgez-discord@`, `forgez-backup@` | The same for [each further project](#several-projects) |
+| `forgez-staging-link@` | The one way from a [staging site](../staging/README.md#one-command) to its controller |
+| `forgez-controller@`, `forgez-discord@`, `forgez-runner@`, `forgez-backup@` | The same for [each further project](#several-projects) |
 | `forgez-slots.conf` | How many agents may run at a time in all projects together |
 
 ## One command
@@ -24,13 +25,15 @@ its runner too. It is for a new machine: it stops if `/etc/forgez/project.yaml` 
 | Your Gitea password and dashboard token | `/etc/forgez/sign-in.txt`, only for root |
 | Settings and secrets | `/etc/forgez/` |
 | Gitea, in the container `forgez-gitea` | `/var/lib/forgez-gitea/` |
+| Staging sites, in containers `forgez-staging-NAME` | `/var/lib/forgez-staging-sites/` |
 | The output of each setup command | `/var/log/forgez-setup.log` |
 
 - **Run it again at any time.** It keeps your edits to `project.yaml`, your secrets and your data, and
   does only what is missing. It restarts the services, which puts a running task back in the queue.
 - **Only this machine can open it.** The dashboard is on `localhost:3000` and Gitea on
   `localhost:3001`. From another computer, open an SSH tunnel with
-  `ssh -L 3000:localhost:3000 -L 3001:localhost:3001 SERVER`, or see
+  `ssh -L 3000:localhost:3000 -L 3001:localhost:3001 SERVER`, with `-L 3100:localhost:3100` for the
+  staging site of the first product, 3101 for the next and so on. Or see
   [Web dashboard](#web-dashboard) for a proxy.
 - **CI shares the machine.** Jobs run code that agents wrote, in containers without extra rights.
   They can reach the network and Gitea's sign-in page, but not the controller. Use a machine that
@@ -159,6 +162,44 @@ After an update of ForgeZ, build again and run `systemctl restart forgez-dashboa
 Each further product gets a controller of its own, with its own Linux user, database, secrets, bot
 account, budget and backups. No project can read another's files, and a stop, a crash or a spent
 budget in one does not touch the others. The dashboard shows them all.
+
+### Add one with a command
+
+On a machine that the [one command](#one-command) set up:
+
+```sh
+sudo forgez project add adhyayan
+```
+
+It makes the Linux user, the Gitea repository `products/adhyayan` with a new Frappe app in it, the bot,
+the webhook, branch protection, a CI runner and the services. It also adds the product to the dashboard,
+and offers a [staging site](../staging/README.md#one-command). Models, limits and people come from the
+first project. If a model uses a ChatGPT plan, you sign in once more, because two projects cannot share
+a login.
+
+| Option | Effect |
+| --- | --- |
+| `--repo ORG/NAME` | Another repository. If it has code already, its files stay as they are |
+| `--app NAME` | The Frappe app in it, if it is not named like the project |
+| `--base-branch NAME` | If it is not `main` |
+| `--erpnext` | Tests and staging include ERPNext. The first time, this builds a second image |
+| `--monthly-budget USD` | A cap for the whole project |
+| `--staging` | Prepares a staging site without asking |
+| `--discord` | Asks for a Discord bot and channel. Each project needs a bot of its own |
+| `--no-questions` | Asks nothing |
+
+If it stops, run the same command again. Run it again with `--staging` or `--discord` to add those
+later. Other options cannot change a project that exists: edit its `project.yaml` instead.
+
+- **For an app that exists,** first bring it into Gitea with **New Migration**, then add it with
+  `--repo` and `--app`. Copy `.gitea/workflows/bench.yml` and `AGENTS.md` from
+  `templates/forge-pilot` into it, and change `FORGEZ_APP` and, if
+  it is not `main`, the branch under `push`.
+- **Memory:** each runner may run a test job of up to 4 GB at the same time as the others. The command
+  warns if the machine looks too small.
+- `forgez update` and `forgez check` cover all products.
+
+### Add one by hand
 
 1. Copy the units. Set how many agents this machine can run at a time, one line for each in
    `forgez-slots.conf`:
