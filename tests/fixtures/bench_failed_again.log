@@ -1,0 +1,142 @@
+--- job 69 ---
+10.7682174Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-29T21:27:10.7708689Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-29T21:27:10.8086562Z Removing HTTP extra header
+2026-12-29T21:27:10.8091401Z [command]/usr/bin/git config --local --name-only --get-regexp http\.http\:\/\/172\.17\.0\.1\:3001\/\.extraheader
+2026-12-29T21:27:10.8122664Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.http\:\/\/172\.17\.0\.1\:3001\/\.extraheader' && git config --local --unset-all 'http.http://172.17.0.1:3001/.extraheader' || :"
+2026-12-29T21:27:10.8523549Z Removing includeIf entries pointing to credentials config files
+2026-12-29T21:27:10.8527079Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-29T21:27:10.8551337Z includeif.gitdir:/workspace/products/forge-pilot/.git.path
+2026-12-29T21:27:10.8551632Z includeif.gitdir:/workspace/products/forge-pilot/.git/worktrees/*.path
+2026-12-29T21:27:10.8551670Z includeif.gitdir:/github/workspace/.git.path
+2026-12-29T21:27:10.8551691Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-29T21:27:10.8559819Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/workspace/products/forge-pilot/.git.path
+2026-12-29T21:27:10.8582845Z /tmp/git-credentials-9d79ed41-7b7d-45d9-8fae-3f40b17dac23.config
+2026-12-29T21:27:10.8595537Z [command]/usr/bin/git config --local --unset includeif.gitdir:/workspace/products/forge-pilot/.git.path /tmp/git-credentials-9d79ed41-7b7d-45d9-8fae-3f40b17dac23.config
+2026-12-29T21:27:10.8629505Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/workspace/products/forge-pilot/.git/worktrees/*.path
+2026-12-29T21:27:10.8650459Z /tmp/git-credentials-9d79ed41-7b7d-45d9-8fae-3f40b17dac23.config
+2026-12-29T21:27:10.8659285Z [command]/usr/bin/git config --local --unset includeif.gitdir:/workspace/products/forge-pilot/.git/worktrees/*.path /tmp/git-credentials-9d79ed41-7b7d-45d9-8fae-3f40b17dac23.config
+2026-12-29T21:27:10.8691199Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+2026-12-29T21:27:10.8709646Z /github/runner_temp/git-credentials-9d79ed41-7b7d-45d9-8fae-3f40b17dac23.config
+2026-12-29T21:27:10.8716221Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-9d79ed41-7b7d-45d9-8fae-3f40b17dac23.config
+2026-12-29T21:27:10.8772073Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-29T21:27:10.8791542Z /github/runner_temp/git-credentials-9d79ed41-7b7d-45d9-8fae-3f40b17dac23.config
+2026-12-29T21:27:10.8794923Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-9d79ed41-7b7d-45d9-8fae-3f40b17dac23.config
+2026-12-29T21:27:10.8827517Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-29T21:27:10.9139634Z Removing credentials config '/tmp/git-credentials-9d79ed41-7b7d-45d9-8fae-3f40b17dac23.config'
+2026-12-29T21:27:10.9157003Z ::endgroup::
+2026-12-29T21:27:11.0092729Z ::group::Run /opt/forgez/ci/run_bench_tests.sh
+2026-12-29T21:27:11.0092825Z /opt/forgez/ci/run_bench_tests.sh
+2026-12-29T21:27:11.0092849Z shell: bash -e {0}
+2026-12-29T21:27:11.0092885Z env:
+2026-12-29T21:27:11.0092912Z   FORGEZ_APP: forge_pilot
+2026-12-29T21:27:11.0092931Z   FORGEZ_SHA: 947039c2d4274c1806baa04dfecd35c031299023
+2026-12-29T21:27:11.0092957Z ::endgroup::
+2026-12-29T21:27:11.0989538Z 
+2026-12-29T21:27:11.0989968Z == Provision forge-18-1-a2ebcd77.test ==
+2026-12-29T21:27:31.1329008Z 
+2026-12-29T21:27:31.1329515Z == Use forge_pilot at 947039c2d4274c1806baa04dfecd35c031299023 ==
+2026-12-29T21:27:31.1950147Z | Using Python 3.14.4 environment at: env
+2026-12-29T21:27:31.2733660Z | Resolved 1 package in 75ms
+2026-12-29T21:27:31.2734470Z |    Building forge-pilot @ file:///home/frappe/bench/apps/forge_pilot
+2026-12-29T21:27:31.3335380Z |       Built forge-pilot @ file:///home/frappe/bench/apps/forge_pilot
+2026-12-29T21:27:31.3359466Z | Prepared 1 package in 62ms
+2026-12-29T21:27:31.3367470Z | Installed 1 package in 0.63ms
+2026-12-29T21:27:31.3367686Z |  + forge-pilot==0.0.1 (from file:///home/frappe/bench/apps/forge_pilot)
+2026-12-29T21:27:34.8697333Z | 
+2026-12-29T21:27:34.8697786Z | Installing forge_pilot...
+2026-12-29T21:27:34.8697817Z | Updating Dashboard for forge_pilot
+2026-12-29T21:27:35.5378892Z 
+2026-12-29T21:27:35.5379114Z == Test forge_pilot ==
+2026-12-29T21:27:35.8721543Z | Starting test run with parameters: site=forge-18-1-a2ebcd77.test, app=forge_pilot, verbose=False, tests=(), force=False, profile=False, junit_xml_output=/tmp/tmp.7DrOVHISXx/junit.xml, failfast=False, skip_before_tests=False, debug=False, selected_categories=[]
+2026-12-29T21:27:35.8738593Z | View detailed logs (using --verbose): /home/frappe/bench/logs/frappe.testing.log
+2026-12-29T21:27:36.1982436Z | 
+2026-12-29T21:27:36.1984157Z | Running 2 unspecified-category tests for forge_pilot
+2026-12-29T21:27:36.1984275Z | 
+2026-12-29T21:27:36.1984294Z | Running tests...
+2026-12-29T21:27:36.1984694Z | ----------------------------------------------------------------------
+2026-12-29T21:27:36.1991899Z | .F
+2026-12-29T21:27:36.1992632Z | ======================================================================
+2026-12-29T21:27:36.1994563Z | FAIL [0.001s]: test_whitespace (forge_pilot.test_norm4.TestNormalize.test_whitespace)
+2026-12-29T21:27:36.1994700Z | ----------------------------------------------------------------------
+2026-12-29T21:27:36.1994725Z | Traceback (most recent call last):
+2026-12-29T21:27:36.1994748Z |   File "/home/frappe/bench/apps/forge_pilot/forge_pilot/test_norm4.py", line 8, in test_whitespace
+2026-12-29T21:27:36.1994769Z |     self.assertEqual(normalize_name("  Acme  Ltd "), "Acme Ltd")
+2026-12-29T21:27:36.1994789Z |     ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-29T21:27:36.1994806Z | AssertionError: 'Acme  Ltd' != 'Acme Ltd'
+2026-12-29T21:27:36.1994820Z | - Acme  Ltd
+2026-12-29T21:27:36.1994832Z | ?      -
+2026-12-29T21:27:36.1994843Z | + Acme Ltd
+2026-12-29T21:27:36.1994866Z | 
+2026-12-29T21:27:36.1994877Z | 
+2026-12-29T21:27:36.1994890Z | ----------------------------------------------------------------------
+2026-12-29T21:27:36.1994901Z | Ran 2 tests in 0.001s
+2026-12-29T21:27:36.1994914Z | 
+2026-12-29T21:27:36.1994927Z | FAILED (failures=1)
+2026-12-29T21:27:36.1994939Z | 
+2026-12-29T21:27:36.1994960Z | Generating XML reports...
+2026-12-29T21:27:36.3929685Z 
+2026-12-29T21:27:36.3930157Z == Report ==
+2026-12-29T21:27:36.4449312Z {
+2026-12-29T21:27:36.4449538Z   "result": "failed",
+2026-12-29T21:27:36.4449573Z   "reason": "1 failures in 2 tests",
+2026-12-29T21:27:36.4449590Z   "app": "forge_pilot",
+2026-12-29T21:27:36.4449607Z   "tested_sha": "947039c2d4274c1806baa04dfecd35c031299023",
+2026-12-29T21:27:36.4449643Z   "site": "forge-18-1-a2ebcd77.test",
+2026-12-29T21:27:36.4449660Z   "check": "bench-test",
+2026-12-29T21:27:36.4449673Z   "run_id": "18",
+2026-12-29T21:27:36.4449685Z   "run_attempt": "1",
+2026-12-29T21:27:36.4449696Z   "image": "forge-bench:v16.68.0",
+2026-12-29T21:27:36.4449716Z   "tests": {
+2026-12-29T21:27:36.4449728Z     "total": 2,
+2026-12-29T21:27:36.4449739Z     "executed": 2,
+2026-12-29T21:27:36.4449749Z     "skipped": 0,
+2026-12-29T21:27:36.4449760Z     "failed": [
+2026-12-29T21:27:36.4449781Z       "forge_pilot.test_norm4.TestNormalize.test_whitespace"
+2026-12-29T21:27:36.4450038Z     ]
+2026-12-29T21:27:36.4450057Z   },
+2026-12-29T21:27:36.4450081Z   "junit_sha256": "a5e47324cf1ab76d48a536a9903b35621db533822fd0069445cec66ab7e2b891",
+2026-12-29T21:27:36.4450101Z   "installed_apps": [
+2026-12-29T21:27:36.4450120Z     "frappe 16.68.0 HEAD",
+2026-12-29T21:27:36.4450137Z     "forge_pilot 0.0.1 HEAD"
+2026-12-29T21:27:36.4450150Z   ],
+2026-12-29T21:27:36.4450159Z   "versions": {
+2026-12-29T21:27:36.4450178Z     "apps": {
+2026-12-29T21:27:36.4450190Z       "frappe": {
+2026-12-29T21:27:36.4450202Z         "version": "v16.68.0",
+2026-12-29T21:27:36.4450236Z         "commit": "1e59ebb8121933131de8bea83d58e8e6c80ac43b"
+2026-12-29T21:27:36.4450251Z       }
+2026-12-29T21:27:36.4450263Z     },
+2026-12-29T21:27:36.4450278Z     "bench": "5.32.0",
+2026-12-29T21:27:36.4450290Z     "python": "Python 3.14.4",
+2026-12-29T21:27:36.4450300Z     "node": "v24.24.0",
+2026-12-29T21:27:36.4450316Z     "mariadb": "mariadbd  Ver 11.8.6-MariaDB-5ubuntu0.1 from Ubuntu for debian-linux-gnu on x86_64 (-- Please help get to 10k stars at https://github.com/MariaDB/Server)",
+2026-12-29T21:27:36.4450345Z     "redis": "Redis server v=8.0.5 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64 build=d47fc40702b1fad8",
+2026-12-29T21:27:36.4450363Z     "browser": "Google Chrome for Testing 161.0.8219.4",
+2026-12-29T21:27:36.4450377Z     "packages_sha256": "9fb4ae9bcb83a77c88424f3630d54ddebaea9d1d0f1851a2f2e647cc446f2b96"
+2026-12-29T21:27:36.4450414Z   }
+2026-12-29T21:27:36.4450445Z }
+2026-12-29T21:27:36.4450473Z Bench verification failed: 1 failures in 2 tests
+2026-12-29T21:27:37.6020488Z ##[error]Process completed with exit code 1.
+2026-12-29T21:27:37.6022236Z Run Post actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+2026-12-29T21:27:37.6049835Z Post job cleanup.
+2026-12-29T21:27:37.6051215Z docker exec cmd=[node --preserve-symlinks-main /var/run/act/actions/b8d2f11c1d1b7d2b7384f5a38bec7e6b4c5f40d413e0c34dbc3fe1522742f456/dist/index.js] user= workdir=
+2026-12-29T21:27:37.7211215Z [command]/usr/bin/git version
+2026-12-29T21:27:37.7241703Z git version 2.53.0
+2026-12-29T21:27:37.7267524Z Temporarily overriding HOME='/tmp/48b32d6b-46d9-4bc1-bb81-3781003446dd' before making global git config changes
+2026-12-29T21:27:37.7268146Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-29T21:27:37.7271943Z [command]/usr/bin/git config --global --add safe.directory /workspace/products/forge-pilot
+2026-12-29T21:27:37.7298148Z Removing SSH command configuration
+2026-12-29T21:27:37.7302731Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-29T21:27:37.7331105Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-29T21:27:37.7613811Z Removing HTTP extra header
+2026-12-29T21:27:37.7617474Z [command]/usr/bin/git config --local --name-only --get-regexp http\.http\:\/\/172\.17\.0\.1\:3001\/\.extraheader
+2026-12-29T21:27:37.7644147Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.http\:\/\/172\.17\.0\.1\:3001\/\.extraheader' && git config --local --unset-all 'http.http://172.17.0.1:3001/.extraheader' || :"
+2026-12-29T21:27:37.7922670Z Removing includeIf entries pointing to credentials config files
+2026-12-29T21:27:37.7928066Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-29T21:27:37.7953265Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-29T21:27:37.8469882Z Success - Post actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+2026-12-29T21:27:37.8471412Z Cleaning up container for job bench-test
+2026-12-29T21:27:38.2758026Z Cleaning up network for job bench-test, and network name is: GITEA-ACTIONS-TASK-66-WORKFLOW-Bench-verification-JOB-bench-tes-fe6ec06ecd794f73714029951b058a65f56a96ca7ec6e43ccb60b259c0fed16b-bench-test-network
+2026-12-29T21:27:38.4102033Z Job failed
+2026-12-29T21:27:38.4102299Z job 'bench-test' failed

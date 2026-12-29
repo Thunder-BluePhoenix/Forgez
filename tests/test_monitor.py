@@ -160,6 +160,23 @@ def test_failure_marks() -> None:
     assert failure_mark("--- job 1 ---\n(log not available)") == failure_mark("") == ""
 
 
+def test_the_same_failure_on_the_real_bench_is_recognized() -> None:
+    """Two runs of the same failing code, from the Bench image and Gitea Runner 6.2.1."""
+    folder = Path(__file__).parent / "fixtures"
+    first = (folder / "bench_failed.log").read_text()
+    again = (folder / "bench_failed_again.log").read_text()
+    assert first != again and failure_mark(first) == failure_mark(again)
+    other = again.replace("'Acme  Ltd' != 'Acme Ltd'", "'acme ltd' != 'Acme Ltd'")
+    assert other != again and failure_mark(first) != failure_mark(other)
+
+
+def test_every_failed_job_counts_for_the_mark() -> None:
+    long = "--- job 2 ---\n" + "same line\n" * 200
+    assert failure_mark(f"--- job 1 ---\nfailed: a\n{long}") != failure_mark(
+        f"--- job 1 ---\nfailed: b\n{long}"
+    )
+
+
 def test_emergency_stop_ends_the_run_and_starts_no_more(tmp_path: Path) -> None:
     factory = Factory(tmp_path, lease_seconds=5)
     started = threading.Event()
