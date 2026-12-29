@@ -1,6 +1,6 @@
 #!/bin/bash
-# The container's first process. It puts the settings and the database in place and hands over
-# to supervisor, which starts prepare.sh.
+# The container's first process. It puts the settings and the database in place and starts
+# supervisor, which starts prepare.sh.
 set -euo pipefail
 site=${FORGEZ_SITE:?} port=${FORGEZ_PORT:?}
 
@@ -17,4 +17,10 @@ fi
 usermod --append --groups frappe www-data  # nginx sends the site's public files itself
 chmod 755 /home/frappe
 sed -e "s/@SITE@/$site/" -e "s/@PORT@/$port/" /opt/forgez/site/nginx.conf >/etc/nginx/nginx.conf
-exec supervisord -c /opt/forgez/site/supervisord.conf
+
+supervisord -c /opt/forgez/site/supervisord.conf &
+supervisor=$!
+# A deployment restarts the site's processes, which supervisor refuses once it is stopping itself.
+# So let the staging service end first.
+trap 'supervisorctl stop staging || true; kill -TERM $supervisor' TERM INT
+while kill -0 $supervisor 2>/dev/null; do wait $supervisor || true; done
