@@ -1,0 +1,241 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "field:project_id",
+ "creation": "2026-12-29 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "project_id",
+  "enabled",
+  "c1",
+  "customer",
+  "connection",
+  "controller_url",
+  "c2",
+  "reader_token",
+  "notes_section",
+  "notes",
+  "status",
+  "state",
+  "stop_reason",
+  "repo",
+  "c3",
+  "month_spent_usd",
+  "month_budget_usd",
+  "last_synced_at",
+  "last_error",
+  "version"
+ ],
+ "fields": [
+  {
+   "fieldname": "project_id",
+   "fieldtype": "Data",
+   "label": "Project",
+   "reqd": 1,
+   "unique": 1,
+   "set_only_once": 1,
+   "description": "Exactly as <code>project</code> in the controller's project.yaml."
+  },
+  {
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Follow this project",
+   "default": "1"
+  },
+  {
+   "fieldname": "c1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "customer",
+   "fieldtype": "Data",
+   "label": "Customer or product",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "connection",
+   "fieldtype": "Section Break",
+   "label": "Connection"
+  },
+  {
+   "fieldname": "controller_url",
+   "fieldtype": "Data",
+   "label": "Controller address",
+   "reqd": 1,
+   "length": 255,
+   "description": "The site's server must reach it. Use https unless both run on one machine."
+  },
+  {
+   "fieldname": "c2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "reader_token",
+   "fieldtype": "Password",
+   "label": "Reader token",
+   "reqd": 1,
+   "description": "The token of an operator with <code>access: read</code>. It keeps these pages current."
+  },
+  {
+   "fieldname": "notes_section",
+   "fieldtype": "Section Break",
+   "label": "Notes"
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Text Editor",
+   "label": "Notes"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Section Break",
+   "label": "As ForgeZ reports it"
+  },
+  {
+   "fieldname": "state",
+   "fieldtype": "Select",
+   "label": "State",
+   "options": "\nRunning\nPaused\nStopped",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "stop_reason",
+   "fieldtype": "Small Text",
+   "label": "Stop reason",
+   "depends_on": "stop_reason",
+   "ignore_xss_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "repo",
+   "fieldtype": "Data",
+   "label": "Repository",
+   "length": 255,
+   "read_only": 1
+  },
+  {
+   "fieldname": "c3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "month_spent_usd",
+   "fieldtype": "Float",
+   "label": "Spent this month (USD)",
+   "precision": "2",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "month_budget_usd",
+   "fieldtype": "Float",
+   "label": "Budget this month (USD)",
+   "description": "0 means that only the work orders have a limit.",
+   "precision": "2",
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_synced_at",
+   "fieldtype": "Datetime",
+   "label": "Up to date at",
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_error",
+   "fieldtype": "Small Text",
+   "label": "Last problem",
+   "depends_on": "last_error",
+   "ignore_xss_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "version",
+   "fieldtype": "Data",
+   "label": "Version",
+   "hidden": 1,
+   "read_only": 1
+  }
+ ],
+ "links": [
+  {
+   "group": "Work",
+   "link_doctype": "Factory Requirement",
+   "link_fieldname": "project"
+  },
+  {
+   "group": "Work",
+   "link_doctype": "Factory Work Order",
+   "link_fieldname": "project"
+  },
+  {
+   "group": "Record",
+   "link_doctype": "Factory Model Policy",
+   "link_fieldname": "project"
+  },
+  {
+   "group": "Record",
+   "link_doctype": "Factory Audit Event",
+   "link_fieldname": "project"
+  }
+ ],
+ "modified": "2026-12-29 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Software Factory",
+ "name": "Factory Project",
+ "naming_rule": "By fieldname",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "Factory Viewer",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "email": 1,
+   "share": 1,
+   "select": 1
+  },
+  {
+   "role": "Factory User",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "email": 1,
+   "share": 1,
+   "select": 1
+  },
+  {
+   "role": "Factory Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "email": 1,
+   "share": 1,
+   "select": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1
+  },
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "email": 1,
+   "share": 1,
+   "select": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

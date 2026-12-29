@@ -45,6 +45,8 @@ class NewTask(Body):
     title: str = Field(min_length=1, max_length=200, pattern=r"^[^\r\n]+$")
     requirement: str = Field(min_length=1, max_length=20_000)
     acceptance: list[str] = Field(min_length=1, max_length=50)
+    # The caller's own name for it. A second request with the same one gets the first one's task.
+    reference: str = Field("", max_length=200)
 
 
 class Approve(Body):
@@ -194,6 +196,7 @@ def create_app(
                 new.acceptance,
                 config.limits.max_cost_per_task_usd,
                 who,
+                new.reference,
             )
         )
 
@@ -216,6 +219,7 @@ def create_app(
             **view(store.task(task_id)),
             "waits_for": store.waits_for().get(task_id, ""),
             "attempts": attempts,
+            "approvals": store.approvals(task_id),
             "audit": store.audit(task_id),
         }
 

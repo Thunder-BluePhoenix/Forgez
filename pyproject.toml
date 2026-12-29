@@ -14,7 +14,7 @@ dependencies = [
 
 [project.optional-dependencies]
 discord = ["discord.py>=2.6,<3"]
-dev = ["discord.py>=2.6,<3", "mypy>=1.13", "pytest>=8", "pytest-xdist>=3", "ruff>=0.8", "types-PyYAML"]
+dev = ["discord.py>=2.6,<3", "mypy>=1.13", "pytest>=8", "pytest-xdist>=3", "requests>=2.32", "ruff>=0.8", "types-PyYAML"]
 
 [project.scripts]
 forgez = "forgez_setup.__main__:main"
@@ -28,9 +28,11 @@ packages = ["controller", "adapters", "discord_bridge", "forgez_setup", "staging
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["apps/software_factory"]
 
 [tool.ruff]
 line-length = 100
+src = [".", "apps/software_factory"]
 
 [tool.ruff.lint]
 select = ["B", "E", "F", "I", "UP"]
