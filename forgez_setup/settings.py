@@ -263,12 +263,11 @@ def missing_models(config: Config, signed_in: bool) -> list[str]:
     """The models in use that still have no key or login."""
     known = read_env(CONTROLLER_ENV)
     missing = []
-    for name in dict.fromkeys(config.roles.model_dump().values()):
-        profile = config.models[name]
+    for profile in config.used_models.values():
         if profile.credential_env:
             ready = all(known.get(variable) for variable in profile.credential_env)
         else:
-            ready = signed_in
+            ready = signed_in or profile.billing == "local"
         if not ready:
             missing.append(profile.model)
     return missing

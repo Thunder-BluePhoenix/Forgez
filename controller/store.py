@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from controller.policy import overlap
 from controller.states import TERMINAL, TRANSITIONS, Kind, State
@@ -78,6 +78,10 @@ CREATE TABLE IF NOT EXISTS attempts (
   outcome TEXT, summary TEXT NOT NULL DEFAULT '', report TEXT,
   usage TEXT NOT NULL DEFAULT '{}', cost_usd REAL NOT NULL DEFAULT 0,
   started_at REAL NOT NULL, finished_at REAL,
+  -- The name under models in the config, and who is paid for the run.
+  profile TEXT NOT NULL DEFAULT '', billing TEXT NOT NULL DEFAULT 'api',
+  -- What CI, QA and the lead showed about this run's work. NULL: nothing yet.
+  verdict TEXT CHECK (verdict IN ('good', 'bad')),
   -- The most it may spend. It counts against the month's budget until the run ends.
   reserved_usd REAL NOT NULL DEFAULT 0,
   UNIQUE (task_id, number)
@@ -162,6 +166,9 @@ ADDED_COLUMNS = (
     ("projects", "halted", "TEXT NOT NULL DEFAULT ''"),
     ("tasks", "failure_mark", "TEXT NOT NULL DEFAULT ''"),
     ("tasks", "same_failures", "INTEGER NOT NULL DEFAULT 0"),
+    ("attempts", "profile", "TEXT NOT NULL DEFAULT ''"),
+    ("attempts", "billing", "TEXT NOT NULL DEFAULT 'api'"),
+    ("attempts", "verdict", "TEXT CHECK (verdict IN ('good', 'bad'))"),
     ("projects", "monthly_budget_usd", "REAL"),
     ("tasks", "files", "TEXT NOT NULL DEFAULT '[]'"),
     ("attempts", "reserved_usd", "REAL NOT NULL DEFAULT 0"),
@@ -181,6 +188,9 @@ HOLDS_FILES = (
 
 DRAFT_CREATED = "draft created"
 
+# Outcomes of a run that cost time or money and gave nothing to use.
+UNUSABLE = {"failed", "rejected", "over_budget"}
+
 # Sums of prices are not exact.
 CENT = 0.005
 
@@ -189,6 +199,16 @@ Attempt = dict[str, Any]
 # Who asks whom for what: "sender", "recipient" and "request". The audit entry that
 # carries it has the rest: the work order, the commit, the reason and the next state.
 Handoff = dict[str, str]
+
+
+class Choice(NamedTuple):
+    """The model that does one run, and why it is not the usual one, if so."""
+
+    role: str
+    model: str
+    profile: str = ""
+    billing: str = "api"
+    why: str = ""
 
 
 class Conflict(Exception):
@@ -448,6 +468,18 @@ class Store:
     def attempts(self, task_id: int) -> list[Attempt]:
         return self._all("SELECT * FROM attempts WHERE task_id=? ORDER BY number", task_id)
 
+    def attempts_since(self, at: float) -> list[Attempt]:
+        return self._all("SELECT * FROM attempts WHERE started_at>=? ORDER BY id", at)
+
+    def provider_failures(self) -> dict[str, Attempt]:
+        """Each model profile's last run, if its provider failed then and has not worked since."""
+        rows = self._all(
+            "SELECT * FROM attempts WHERE id IN (SELECT max(id) FROM attempts WHERE outcome IN"
+            " ('unavailable','success','rejected','over_budget') GROUP BY profile)"
+            " AND outcome='unavailable'"
+        )
+        return {row["profile"]: row for row in rows}
+
     def audit(self, task_id: int) -> list[dict[str, Any]]:
         return self._all("SELECT * FROM audit WHERE task_id=? ORDER BY id", task_id)
 
@@ -458,8 +490,37 @@ class Store:
         """The audit trail of every task, oldest first, for a reader that keeps its place."""
         return self._all("SELECT * FROM audit WHERE id>? ORDER BY id LIMIT ?", after, limit)
 
+    def _judge(self, db: sqlite3.Connection, task: Task, judged: dict[str, bool]) -> None:
+        """Record what became known about the work in the task's current commit.
+
+        It goes to each role's last run behind that commit. A person's commit ends the search,
+        because what CI says after it is not the agent's result alone.
+        """
+        sha = task["head_sha"]
+        left = dict(judged)
+        for attempt in db.execute(
+            "SELECT id, role, base_sha, head_sha FROM attempts"
+            " WHERE task_id=? AND outcome='success' ORDER BY number DESC",
+            (task["id"],),
+        ).fetchall():
+            if not left or (attempt["head_sha"] or attempt["base_sha"]) != sha:
+                return
+            good = left.pop(attempt["role"], None)
+            if good is not None:
+                db.execute(
+                    "UPDATE attempts SET verdict=? WHERE id=?",
+                    ("good" if good else "bad", attempt["id"]),
+                )
+            sha = attempt["base_sha"]
+
     def move(
-        self, task: Task, *path: State, actor: str = "controller", reason: str, **updates: Any
+        self,
+        task: Task,
+        *path: State,
+        actor: str = "controller",
+        reason: str,
+        judged: dict[str, bool] | None = None,
+        **updates: Any,
     ) -> Task:
         """Transition a task, provided nobody changed it since ``task`` was read."""
         with self._tx() as db:
@@ -469,6 +530,7 @@ class Store:
                     f"{task_key(task['id'])} is {current['state']}"
                     f" at revision {current['revision']}"
                 )
+            self._judge(db, current, judged or {})
             return self._move(db, current, path, actor, reason, **updates)
 
     def approve(self, task_id: int, revision: int, approver: str) -> Task:
@@ -518,7 +580,7 @@ class Store:
     # Leases
 
     def acquire(
-        self, max_live: int, lease_seconds: float, describe: Callable[[Kind], tuple[str, str]]
+        self, max_live: int, lease_seconds: float, describe: Callable[[Task], Choice]
     ) -> tuple[Task, Attempt] | None:
         """Lease the oldest ready task and open an attempt for it."""
         now = self.clock()
@@ -531,7 +593,7 @@ class Store:
             if task is None:
                 return None
             kind = Kind(task["next_kind"])
-            role, model = describe(kind)
+            choice = Choice(*describe(task))
             number = (
                 db.execute(
                     "SELECT count(*) FROM attempts WHERE task_id=?", (task["id"],)
@@ -539,20 +601,27 @@ class Store:
                 + 1
             )
             task = self._move(
-                db, task, (State.RUNNING,), "controller", f"attempt {number}: {kind} ({model})"
+                db,
+                task,
+                (State.RUNNING,),
+                "controller",
+                f"attempt {number}: {kind} ({choice.model})" + (choice.why and f"; {choice.why}"),
             )
             cursor = db.execute(
                 "INSERT INTO attempts (task_id, number, kind, role, model, lease_token,"
-                " lease_expires_at, started_at, reserved_usd) VALUES (?,?,?,?,?,?,?,?,?)",
+                " lease_expires_at, started_at, profile, billing, reserved_usd)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     task["id"],
                     number,
                     kind,
-                    role,
-                    model,
+                    choice.role,
+                    choice.model,
                     secrets.token_hex(16),
                     now + lease_seconds,
                     now,
+                    choice.profile,
+                    choice.billing,
                     _may_spend(task),
                 ),
             )
@@ -609,16 +678,26 @@ class Store:
             )
 
     def finish(
-        self, attempt: Attempt, outcome: str, *path: State, reason: str, **updates: Any
+        self,
+        attempt: Attempt,
+        outcome: str,
+        *path: State,
+        reason: str,
+        judged: dict[str, bool] | None = None,
+        **updates: Any,
     ) -> Task:
         """Close the attempt and move its task, only while the lease is still held."""
+        verdict = "bad" if outcome in UNUSABLE else None
+        if attempt["role"] == "lead" and outcome == "success":
+            verdict = "good"  # an answer in the right form; nothing judges it later
         with self._tx() as db:
             self._held(db, attempt)
             db.execute(
-                "UPDATE attempts SET outcome=?, finished_at=? WHERE id=?",
-                (outcome, self.clock(), attempt["id"]),
+                "UPDATE attempts SET outcome=?, finished_at=?, verdict=? WHERE id=?",
+                (outcome, self.clock(), verdict, attempt["id"]),
             )
             task = self._task(db, attempt["task_id"])
+            self._judge(db, task, judged or {})
             return self._move(db, task, path, "controller", reason, **updates)
 
     def ready(self) -> list[Task]:

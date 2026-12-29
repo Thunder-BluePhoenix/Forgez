@@ -168,11 +168,72 @@ applications. OpenAI offers plan use in
 [open-source tools](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt), but
 [recommends API keys](https://learn.chatgpt.com/docs/auth.md) for automation.
 
-Then make one small real call with each model in use, inside the sandbox:
+Set `billing: subscription` on such a profile. OMP still puts a price on each run, and that price
+counts against the task's budget, but not as money spent.
+
+A model on your own machine needs no account. Put a `models.yml` in a directory of its own, for
+example `~/.forgez/local`. Any server with an OpenAI-compatible API will do, such as Ollama, vLLM or
+llama.cpp:
+
+```yaml
+providers:
+  home:
+    baseUrl: http://127.0.0.1:11434/v1
+    api: openai-completions
+    auth: none
+    models:
+      - { id: YOUR_MODEL, contextWindow: 65536, maxTokens: 8192 }
+```
+
+Then add the profile to `project.yaml`:
+
+```yaml
+models:
+  local:
+    model: home/YOUR_MODEL
+    agent_dir: ~/.forgez/local
+    billing: local
+```
+
+It costs nothing, so only `max_minutes_per_attempt` limits a run.
+
+Then make one small real call with each model that a role may use, inside the sandbox:
 
 ```sh
 python -m controller --config project.yaml --check-models
 ```
+
+### Choosing between models
+
+Without a `routing` section, each role has one model and nothing replaces it. With one, a role may
+also use the profiles in its `fallback` list, and never any other. QA's models must all differ from
+the developer's.
+
+- **When a provider fails.** A refused key, a spent quota or an outage hands the task to the next
+  model at once. The failed one gets no new run for `rest_minutes`, and an alert says so. If every
+  model fails, the task stops after three more failed runs.
+- **When results are bad.** With `switch_after: 2`, a task goes to the next model after two bad
+  results in a row. That lets a cheap model try first and a better one repair.
+- **By results and cost.** With `choose: results`, a new task goes to the model with the lowest bill
+  for each good result, among those with at least `min_good_rate` good ones. Until each model has
+  `min_results`, they take turns. A subscription or a local model bills nothing, so it wins as soon
+  as it is good enough.
+
+One model stays with a task until it fails. The audit trail names the model of each run, and says why
+if it is not the usual one.
+
+A result is judged by what happened next, not by the agent's own report:
+
+| Role | Good | Bad |
+| --- | --- | --- |
+| Lead | An answer in the right form | No usable answer |
+| Test writer | CI fails on the new tests, as it should | They pass, so they prove nothing |
+| Developer | The commit passes CI | CI fails, or the lead confirms a defect that QA found |
+| QA | Its report leads to a review or a confirmed defect | The lead returns the report as wrong |
+
+A run that gives nothing usable is bad in every role. One that a provider or a person ended counts as
+neither. The dashboard's Usage page and `GET /models` show the results, the bill and the next model
+for each role.
 
 ### Sandbox
 
@@ -266,6 +327,7 @@ api localhost:8080/tasks/1            # state, attempts, cost and audit trail
 | `POST /project/halt` | Emergency stop: end every run now, and start none until `/project/resume`. |
 | `GET /metrics` | Queue, leases, CI age, machine, delivery and backup age, now. |
 | `GET /report` | Each task's duration, first-pass CI, repairs, review time, cost and tokens. |
+| `GET /models` | For each role: its models, their results and bill, and which is next. |
 | `GET /alerts?after={id}` | Open alerts, and those raised and cleared after that one. |
 | `POST /sessions`, `DELETE /sessions/current` | Trade an operator token for a 14-day session token, and end it. |
 | `GET /tasks/{id}/pull` | The checks, files and reviews that Gitea has for the task's pull request. |
@@ -291,6 +353,7 @@ Each operator has an access level: `read`, `work` or `approve`. See
 - QA's findings are a model's judgement. CI proves the tests, not that QA thought of every case.
 - The controller cannot tell *why* the first tests fail. The Bench workflow reports a broken
   environment as its own check, listed in `infra_checks`. Read the tests during review.
+- Model results do not include a person's review, and a small task counts as much as a large one.
 - If the controller is killed during a run, only the model calls that had finished are counted.
 - One controller process serves one repository. For more products, run
   [several projects](infra/host/README.md#several-projects) on one machine.

@@ -51,6 +51,18 @@ test("the board, a task and the usage page fit a phone", async ({ page }) => {
   }
 });
 
+test("the usage page compares the models of a role", async ({ page }) => {
+  await signIn(page, "demo-read");
+  await page.goto("/p/pilot/usage");
+  const developer = page.getByRole("table", { name: "Developer" });
+  // The first task's code failed CI once, and both of its runs were paid for.
+  await expect(developer.getByRole("row", { name: /anthropic\/developer Paid/ })).toContainText(
+    "1 of 2",
+  );
+  await expect(developer.getByText("next in line")).toHaveCount(1);
+  await expect(page.getByRole("table", { name: "QA" })).toContainText("Subscription");
+});
+
 test("a finished task shows its evidence and its runs", async ({ page }) => {
   await signIn(page, "demo-read");
   await page.getByRole("link", { name: /^FZ-002/ }).click();

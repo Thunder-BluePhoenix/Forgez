@@ -29,9 +29,10 @@ from controller.host import Host, measure, shortages
 from controller.monitor import Monitor
 from controller.prompts import build_prompt
 from controller.releases import Releases
+from controller.routing import Router
 from controller.service import notify, take_slot
-from controller.states import ROLES, Kind, Phase, State
-from controller.store import Attempt, Conflict, Handoff, LeaseLost, Store, Task, task_key
+from controller.states import Kind, Phase, State
+from controller.store import Attempt, Choice, Conflict, Handoff, LeaseLost, Store, Task, task_key
 from controller.workspace import Workspace
 
 log = logging.getLogger("forgez.engine")
@@ -40,6 +41,8 @@ RETRY_BASE_SECONDS = 30
 RECOVERY_RETRY_SECONDS = 30
 HOLD_SECONDS = 30
 TIDY_SECONDS = 3600
+# How long OMP may retry a failing provider when another model could do the work.
+PROVIDER_PATIENCE_SECONDS = 180
 AWAITING_CI = {State.RED_PENDING, State.CI_PENDING}
 LEAD_TOOLS = ("read", "grep", "glob")
 VERBS = {Kind.WRITE_TESTS: "add failing tests", Kind.QA: "add QA tests"}
@@ -77,6 +80,7 @@ class Engine:
         self.config = config
         self.limits = config.limits
         self.store = store
+        self.router = Router(config, store)
         self.gitea = gitea
         self.workspace = workspace
         self.runner = runner
@@ -137,9 +141,8 @@ class Engine:
 
     # Dispatch and execution
 
-    def _role(self, kind: Kind) -> tuple[str, str]:
-        role = ROLES[kind]
-        return role, self.config.models[getattr(self.config.roles, role)].model
+    def _role(self, task: Task) -> Choice:
+        return self.router.pick(task)
 
     def dispatch(self) -> None:
         self.no_slot = ""
@@ -284,7 +287,9 @@ class Engine:
         shutil.rmtree(workdir, ignore_errors=True)
         self.workspace.checkout(parent, task["branch"], workdir)
 
-        profile = self.config.models[getattr(self.config.roles, attempt["role"])]
+        role = attempt["role"]
+        profile = self.config.models[attempt["profile"]]
+        switch = self.router.has_other(role, attempt["profile"])
         result = self.runner.run(
             RunSpec(
                 prompt=build_prompt(task | {"base_sha": base}, self.config),
@@ -293,7 +298,8 @@ class Engine:
                 profile=profile,
                 max_seconds=self.limits.max_minutes_per_attempt * 60,
                 max_cost_usd=budget,
-                tools=LEAD_TOOLS if attempt["role"] == "lead" else None,
+                tools=LEAD_TOOLS if role == "lead" else None,
+                provider_patience=PROVIDER_PATIENCE_SECONDS if switch else None,
             ),
             lambda: not (self.stopping or lost.is_set()),
         )
@@ -360,6 +366,7 @@ class Engine:
                 "success",
                 State.QUEUED,
                 reason=f"the lead does not accept the defect: {ruling.message}",
+                judged={"qa": False},
                 handoff=handoff("lead", "qa", "check this commit again"),
                 next_kind=Kind.QA,
                 qa_sha=None,
@@ -368,6 +375,7 @@ class Engine:
             )
         else:
             report, _ = reports.load(task["qa_report"])
+            confirmed = {"qa": True, "developer": False}
             done |= {
                 "next_kind": Kind.REPAIR,
                 "feedback": "\n\n".join(
@@ -386,6 +394,7 @@ class Engine:
                     State.ESCALATED,
                     reason=f"defect confirmed, but all {self.limits.repair_attempts} repairs are"
                     f" used: {ruling.message}",
+                    judged=confirmed,
                     handoff=handoff("lead", "person", "decide whether to continue"),
                     **done,
                 )
@@ -396,6 +405,7 @@ class Engine:
                 State.FIX_REQUIRED,
                 State.QUEUED,
                 reason=f"defect confirmed: {ruling.message}",
+                judged=confirmed,
                 handoff=handoff("lead", "developer", "fix the defect"),
                 repair_attempts=task["repair_attempts"] + 1,
                 **done,
@@ -530,8 +540,24 @@ class Engine:
         elif result.status is Status.CANCELLED:
             # Only a shutdown gets here; an operator's cancel already took the lease.
             self.store.finish(attempt, "interrupted", State.QUEUED, reason="controller stopping")
+        elif result.status is Status.UNAVAILABLE:
+            self._provider_failed(task, attempt, result.summary)
         else:
             self._try_again(task, attempt, "failed", result.summary)
+
+    def _provider_failed(self, task: Task, attempt: Attempt, why: str) -> None:
+        """Let another approved model take over. Each model gets one such switch in a task."""
+        name = attempt["profile"]
+        before = any(
+            (a["profile"], a["outcome"]) == (name, "unavailable")
+            for a in self.store.attempts(task["id"])
+        )
+        if before or not self.router.has_other(attempt["role"], name):
+            self._try_again(task, attempt, "unavailable", why)
+            return
+        self.store.finish(
+            attempt, "unavailable", State.QUEUED, reason=f"{why}; another model takes over"
+        )
 
     def _try_again(self, task: Task, attempt: Attempt, outcome: str, why: str) -> None:
         """The run produced nothing usable. This has its own limit, apart from CI repairs."""
@@ -679,6 +705,7 @@ class Engine:
                 task,
                 State.QUEUED,
                 reason=result.detail,
+                judged={"developer": True},
                 handoff=handoff("developer", "qa", "check this commit against the criteria"),
                 next_kind=Kind.QA,
                 feedback="",
@@ -707,6 +734,7 @@ class Engine:
                 State.FIX_REQUIRED,
                 State.QUEUED,
                 reason=detail,
+                judged={"developer": False},
                 handoff=handoff("ci", "developer", "fix the failure"),
                 next_kind=Kind.REPAIR,
                 repair_attempts=used + 1,
@@ -718,6 +746,7 @@ class Engine:
             State.FIX_REQUIRED,
             State.ESCALATED,
             reason=f"{detail}; {stop}",
+            judged={"developer": False},
             handoff=handoff("ci", "person", "decide whether to continue"),
             next_kind=Kind.REPAIR,
             **updates,
@@ -740,6 +769,7 @@ class Engine:
                 task,
                 State.REVIEW_PENDING,
                 reason=f"QA: {summary}; {result.detail}",
+                judged={"qa": True},
                 handoff=handoff("qa", "person", "review the code and the evidence"),
                 feedback="",
                 next_check_at=0,
@@ -749,7 +779,7 @@ class Engine:
             found = "; ".join(report.defects)
         else:
             found = f"{_verdict(report)}, and with QA's tests CI {result.detail}"
-        updates = {
+        updates: dict[str, Any] = {
             "next_kind": Kind.TRIAGE,
             "feedback": f"CI on {task['head_sha'][:10]}: {result.detail}\n"
             f"{self.gitea.logs(result.job_ids)}".strip(),
@@ -778,12 +808,14 @@ class Engine:
                 task,
                 State.BLOCKED,
                 reason="the new tests pass without the change, so they prove nothing",
+                judged={"test_writer": False},
             )
             return
         self.store.move(
             task,
             State.QUEUED,
             reason="the new tests fail as expected; test files are now locked",
+            judged={"test_writer": True},
             handoff=handoff("test_writer", "developer", "make these tests pass"),
             phase=Phase.GREEN,
             next_kind=Kind.IMPLEMENT,
@@ -801,7 +833,7 @@ class Engine:
             "\n".join([f"{r['login']} on {r['commit_id'][:10]}: {r['body']}", *r["comments"]])
             for r in reviews
         )
-        updates = {
+        updates: dict[str, Any] = {
             "feedback": "",
             "guidance": f"{task['guidance']}\n\n{request}".strip(),
             "last_review_id": max(r["id"] for r in reviews),
@@ -842,7 +874,7 @@ class Engine:
             raise Conflict(
                 f"{task_key(task['id'])} is {task['state']}; only a stopped task retries"
             )
-        updates = self._adopt(task) | {
+        updates: dict[str, Any] = self._adopt(task) | {
             "run_failures": 0,
             "repair_attempts": 0,
             "discussion_rounds": 0,

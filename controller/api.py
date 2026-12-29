@@ -309,6 +309,10 @@ def create_app(
     def task_report(_: Reader) -> dict[str, Any]:
         return report(store)
 
+    @app.get("/models")
+    def models(_: Reader) -> dict[str, Any]:
+        return engine.router.table()
+
     @app.get("/alerts")
     def alerts(_: Reader, after: int | None = None) -> dict[str, Any]:
         """Alerts raised and cleared after an ID, in order, and those that are open now."""

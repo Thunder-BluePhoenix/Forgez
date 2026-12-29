@@ -24,6 +24,8 @@ CHECK_SECONDS = 30
 CLEAR_SECONDS = 300
 STUCK_GRACE_SECONDS = 600
 DELIVERY_TRIES = 5
+# After this long without another try, a provider's failure is old news.
+PROVIDER_ALERT_SECONDS = 86400
 
 
 class Monitor:
@@ -83,6 +85,10 @@ class Monitor:
                     f"{len(ready)} tasks are waiting for an agent,"
                     f" one for {waited / 60:.0f} minutes: {why}"
                 )
+
+        for name, attempt in self.engine.router.failures().items():
+            if now - attempt["finished_at"] < PROVIDER_ALERT_SECONDS:
+                found[f"model:{name}"] = f"{name}: {attempt['summary'][:300]}"
 
         if short := self.store.over_budget():
             month = self.store.month(self.config.project)

@@ -16,7 +16,12 @@ END = {"type": "agent_end", "messages": [], "isTerminal": True, "yielded": True}
 
 
 def message(
-    stop: str = "stop", model: str = "gpt-test", cost: float = 0.01, error: str = ""
+    stop: str = "stop",
+    model: str = "gpt-test",
+    cost: float = 0.01,
+    error: str = "",
+    code: int | None = None,
+    **more: object,
 ) -> dict:
     return {
         "type": "message_end",
@@ -34,6 +39,8 @@ def message(
             },
             "stopReason": stop,
             "errorMessage": error,
+            **({"errorStatus": code} if code else {}),
+            **more,
         },
     }
 
@@ -44,6 +51,7 @@ def run(  # noqa: ANN201
     seconds: int = 20,
     wanted=lambda: True,  # noqa: ANN001
     profile: ModelProfile | None = None,
+    patience: int | None = None,
 ):
     stub = tmp_path / "omp"
     stub.write_text(f"#!{sys.executable}\nimport json, os, sys, time, subprocess\n{script}")
@@ -57,6 +65,7 @@ def run(  # noqa: ANN201
         profile=profile or ModelProfile(model=MODEL, credential_env=["MODEL_KEY"]),
         max_seconds=seconds,
         max_cost_usd=0.5,
+        provider_patience=patience,
     )
     return OmpRunner(config).run(spec, wanted)
 
@@ -98,9 +107,31 @@ def test_credentials_are_removed_from_saved_output(tmp_path: Path) -> None:
         (emit(message(), END) + "sys.exit(3)", Status.OVER_BUDGET, "cost limit"),
         (emit(message()) + "sys.exit(1)", Status.FAILED, "status 1"),
         (
-            emit(message("error", error="bad key")) + "sys.exit(1)",
-            Status.FAILED,
+            emit(message("error", error="bad key", code=401)) + "sys.exit(1)",
+            Status.UNAVAILABLE,
             "bad key",
+        ),
+        # No status: OMP could not connect. It then retried until its time was up.
+        (
+            emit(message("error", error="refused"), message("aborted", error="Deadline"), END)
+            + "sys.exit(1)",
+            Status.UNAVAILABLE,
+            "refused",
+        ),
+        (
+            emit(message("error", error="too long", code=400)) + "sys.exit(1)",
+            Status.FAILED,
+            "too long",
+        ),
+        (
+            emit(message("error", error="loop", errorFromAgentLoop=True)) + "sys.exit(1)",
+            Status.FAILED,
+            "loop",
+        ),
+        (
+            emit(message("error", error="busy", code=529), message("toolUse")) + "sys.exit(1)",
+            Status.FAILED,
+            "status 1",
         ),
         (emit(message()), Status.FAILED, "did not finish"),
         (emit(message("length"), END), Status.FAILED, "length"),
@@ -115,11 +146,18 @@ def test_anything_unclear_is_not_success(
     assert text in result.summary
 
 
+def test_a_provider_that_keeps_failing_is_given_up_early(tmp_path: Path) -> None:
+    script = emit(message("error", error="busy", code=529)) + ("sys.stdout.flush()\ntime.sleep(60)")
+    result = run(tmp_path, script, patience=1)
+    assert (result.status, "busy" in result.summary) == (Status.UNAVAILABLE, True)
+
+
 def test_missing_credential_does_not_start_omp(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("MODEL_KEY")
     result = run(tmp_path, "open('ran', 'w')")
+    assert result.status is Status.UNAVAILABLE
     assert "MODEL_KEY" in result.summary and not (tmp_path / "work/ran").exists()
 
 

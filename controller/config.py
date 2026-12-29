@@ -66,6 +66,9 @@ class ModelProfile(Strict):
     # instead of an API key, or to supply a models.yml.
     agent_dir: Path | None = None
     thinking: str | None = None
+    # Who is paid for a run. Only "api" is billed by use. For the other two, OMP's price still
+    # counts against a task's budget, but not as money spent.
+    billing: Literal["api", "subscription", "local"] = "api"
 
     @field_validator("agent_dir")
     @classmethod
@@ -93,6 +96,27 @@ class Roles(Strict):
     test_writer: str
     developer: str
     qa: str
+
+
+class Policy(Strict):
+    """Which models besides the one under ``roles`` may do a role's work, and when."""
+
+    # Profiles, in order. No other model is ever used.
+    fallback: list[str] = []
+    # "order" takes the first that works; "results" the cheapest that does the work well.
+    choose: Literal["order", "results"] = "order"
+    # Hand a task to the next model after this many bad results in a row from one.
+    switch_after: int | None = Field(default=None, ge=1)
+
+
+class Routing(Strict):
+    roles: dict[Literal["lead", "test_writer", "developer", "qa"], Policy] = {}
+    # A model whose provider failed gets no new run for this long, if another may do the work.
+    rest_minutes: int = Field(default=15, ge=1)
+    # For choose: results. Until each model has this many results, they take turns.
+    min_results: int = Field(default=5, ge=1)
+    min_good_rate: float = Field(default=0.8, ge=0, le=1)
+    window_days: int = Field(default=90, ge=1)
 
 
 class Sandbox(Strict):
@@ -212,6 +236,7 @@ class Config(Strict):
     limits: Limits
     models: dict[str, ModelProfile]
     roles: Roles
+    routing: Routing = Routing()
     omp: Omp = Omp()
     # API caller name -> their token's environment variable and what they may do.
     operators: dict[str, Operator] = Field(min_length=1)
@@ -234,20 +259,42 @@ class Config(Strict):
             raise ValueError("every one of test_checks must also be in required_checks")
         if QA_CHECK in (*self.required_checks, *self.infra_checks):
             raise ValueError(f"{QA_CHECK!r} is set by ForgeZ after CI, so it cannot wait for it")
-        for profile in self.roles.model_dump().values():
-            if profile not in self.models:
-                raise ValueError(f"role uses unknown model profile {profile!r}")
+        for role in Roles.model_fields:
+            profiles = self.profiles(role)
+            for profile in profiles:
+                if profile not in self.models:
+                    raise ValueError(f"role uses unknown model profile {profile!r}")
+            if len(set(profiles)) < len(profiles):
+                raise ValueError(f"{role} lists a model profile twice")
         # The same model reached through another provider is still the same model.
         qa, developer = (
-            self.models[profile].model.rpartition("/")[2]
-            for profile in (self.roles.qa, self.roles.developer)
+            {self.models[profile].model.rpartition("/")[2] for profile in self.profiles(role)}
+            for role in ("qa", "developer")
         )
-        if qa == developer:
-            raise ValueError("roles.qa must use a different model from roles.developer")
+        if shared := qa & developer:
+            raise ValueError(
+                "roles.qa must use a different model from roles.developer, also as a fallback:"
+                f" both may use {', '.join(sorted(shared))}"
+            )
         for name in self.discord.users.values() if self.discord else ():
             if name not in self.operators:
                 raise ValueError(f"discord.users names unknown operator {name!r}")
         return self
+
+    def policy(self, role: str) -> Policy:
+        return {str(name): policy for name, policy in self.routing.roles.items()}.get(
+            role, Policy()
+        )
+
+    def profiles(self, role: str) -> list[str]:
+        """Every model profile that may do this role's work, the preferred one first."""
+        return [getattr(self.roles, role), *self.policy(role).fallback]
+
+    @property
+    def used_models(self) -> dict[str, ModelProfile]:
+        """Every model profile that some role may use."""
+        names = (name for role in Roles.model_fields for name in self.profiles(role))
+        return {name: self.models[name] for name in names}
 
     @property
     def all_protected(self) -> tuple[str, ...]:
