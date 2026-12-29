@@ -17,7 +17,7 @@ def add(folder: Path, name: str, *more: str) -> subprocess.CompletedProcess[str]
     source = folder / "project.yaml"
     if not source.exists():
         text = (ROOT / "project.yaml").read_text()
-        source.write_text(f"{text}\nagent_slots: slots\n")
+        source.write_text(f"{text}\nagent_slots: slots\nrelease: {{checks: [CI]}}\n")
         (folder / "controller.env").write_text(
             "GITEA_BOT_TOKEN=its-own\nGITEA_WEBHOOK_SECRET=its-own\n"
             "FORGEZ_TOKEN_RAHUL=mine\nANTHROPIC_API_KEY=key\n"
@@ -43,6 +43,7 @@ def test_a_project_gets_a_place_and_secrets_of_its_own(tmp_path: Path) -> None:
     assert config.gitea.bot_user == "yms-wms-bot"
     assert config.limits.max_cost_per_month_usd == 40
     assert config.agent_slots == first.agent_slots == tmp_path / "slots"
+    assert first.release and config.release is None
     assert config.models == first.models and config.required_checks == first.required_checks
 
     env = read_env(folder / "controller.env")

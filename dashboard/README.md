@@ -2,7 +2,8 @@
 
 A web page for the people who run ForgeZ, made for a phone first. It shows each project's board, what
 waits for a person, how each task runs, the evidence for its pull request, and what the agents spend.
-From it you can write, approve, pause, retry and cancel tasks. You cannot merge or deploy.
+From it you can write, approve, pause, retry and cancel tasks, and approve or reject what is on
+staging. You cannot merge or deploy to production.
 
 It is a Next.js app that keeps no data. Your browser talks only to it, and it talks to the
 controller, which owns every task and decides what each person may do.
@@ -37,11 +38,11 @@ operators:
   client: { token_env: FORGEZ_TOKEN_CLIENT, access: read }
 ```
 
-| Access    | Allows                                                                                                              |
-| --------- | ------------------------------------------------------------------------------------------------------------------- |
-| `read`    | See everything in the project                                                                                       |
-| `work`    | Also write drafts; pause, resume, recheck and cancel tasks; ask for a review; pause the project or stop every agent |
-| `approve` | Also approve a draft, retry a stopped task, add budget, and resume the project                                      |
+| Access    | Allows                                                                                                                                   |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `read`    | See everything in the project                                                                                                            |
+| `work`    | Also write drafts; pause, resume, recheck and cancel tasks; ask for a review; try a release again; pause the project or stop every agent |
+| `approve` | Also approve a draft, retry a stopped task, add budget, approve or reject a release, and resume the project                              |
 
 - **The controller enforces this**, for the API and Discord as well. The dashboard only leaves out
   buttons that would be refused.

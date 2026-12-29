@@ -24,6 +24,9 @@ DRAFT -> APPROVED -> QUEUED -> RUNNING (lead confirms the criteria)
 
 Only a commit that QA has checked and CI has passed can reach `REVIEW_PENDING`.
 
+What you merge can go on to a staging site, where it waits for your release approval. ForgeZ never
+deploys to production. See [Release to staging](infra/staging/README.md).
+
 A task that needs a person stops in `BLOCKED` or `ESCALATED`.
 
 - **Expected failure.** The first commit contains only tests. CI must fail on it, and that failure
@@ -229,6 +232,7 @@ You need a Discord server that you manage and a text channel for ForgeZ, for exa
 | `/forge_cancel` | Ends the task and stops its agent. |
 | `/forge_retry` | Runs the agent again on a stopped task, with an optional note and extra budget. |
 | `/forge_recheck` | Reads CI again for a blocked task. |
+| `/forge_release` | Shows a release on its way to staging. With `action`: approve, reject or retry it. |
 | `/forge_review` | Asks the reviewers in Gitea to review a commit that passed CI. |
 
 In a task's thread you can leave the task out. Elsewhere, name it, as in `task: FZ-001`.
@@ -265,6 +269,10 @@ api localhost:8080/tasks/1            # state, attempts, cost and audit trail
 | `GET /alerts?after={id}` | Open alerts, and those raised and cleared after that one. |
 | `POST /sessions`, `DELETE /sessions/current` | Trade an operator token for a 14-day session token, and end it. |
 | `GET /tasks/{id}/pull` | The checks, files and reviews that Gitea has for the task's pull request. |
+| `GET /releases`, `/releases/{id}` | What went to staging, with its checks, patches and artifact. |
+| `POST /releases/{id}/approve` | Approve the exact commit in `sha` for release. Deploys nothing. |
+| `POST /releases/{id}/reject`, `/retry` | Reject it with a `note`, or test and deploy it to staging again. |
+| `GET /release-events?after={id}` | Every step of every release after that one, in order. |
 | `GET /healthz` | `200` while the engine moves, else `503`. Needs no token. |
 | `GET /audit?after={id}` | Every task's audit entries after that one, in order. |
 | `POST /tasks/{id}/retry` | Run the agent again on a blocked or escalated task. Takes `note`, `rewrite_tests` and `add_budget_usd`. |

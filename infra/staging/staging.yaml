@@ -1,0 +1,18 @@
+# The staging service. No secrets here: *_env keys name environment variables.
+controller_url: http://127.0.0.1:8080   # where this machine reaches the controller
+
+gitea:
+  url: https://gitea.example.com        # replace
+  repo: products/forge-pilot
+  user: forgez-staging                  # an account with read access only
+  reviewers: [rahul]                    # only what these people merge goes to staging
+
+data_dir: /var/lib/forgez-staging       # artifacts, backups and logs
+bench: /home/frappe/frappe-bench        # a Bench with this one site
+site: staging.example.com
+app: forge_pilot
+site_url: https://staging.example.com
+smoke_paths: [/login]                   # pages that must open for a visitor
+
+# Makes the site's processes load the new code. The service's user must be allowed to run it.
+restart: [supervisorctl, restart, "frappe-bench-web:", "frappe-bench-workers:"]

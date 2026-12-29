@@ -1,9 +1,11 @@
 from pathlib import Path
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from controller.config import Access, Config, ModelProfile, Sandbox, load_config
+from staging.config import load as load_staging
 from tests.conftest import make_config
 
 
@@ -53,3 +55,16 @@ def test_an_operator_has_full_access_unless_told_otherwise(tmp_path: Path) -> No
     operators = config.operators
     assert operators["rahul"].token_env == "A" and operators["rahul"].access is Access.APPROVE
     assert operators["guest"].access is Access.READ
+
+
+def test_the_example_configs_are_valid() -> None:
+    """Also the release section, which is commented out until there is a staging site."""
+    root = Path(__file__).parents[1]
+    text = (root / "project.yaml").read_text()
+    start, end = text.index("# release:"), text.index("# Uncomment to use the Discord bridge")
+    section = "".join(line.removeprefix("# ") for line in text[start:end].splitlines(True))
+    config = Config.model_validate(yaml.safe_load(text + section))
+    assert config.release and all(name.endswith("(push)") for name in config.release.checks)
+    staging = load_staging(root / "infra/staging/staging.yaml")
+    assert staging.token_env == config.release.token_env
+    assert (staging.gitea.repo, staging.gitea.reviewers) == (config.repo, config.gitea.reviewers)

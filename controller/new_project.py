@@ -86,7 +86,9 @@ def new_config(
     }
     if base.get("agent_slots"):
         made["agent_slots"] = str(source.resolve().parent / base["agent_slots"])
-    made.pop("discord", None)  # a project has a channel and a bot of its own
+    # A project has a channel, a bot and a staging site of its own.
+    for own in ("discord", "release"):
+        made.pop(own, None)
     return made
 
 

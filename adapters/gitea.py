@@ -124,6 +124,15 @@ class GiteaClient:
     def branch(self, name: str) -> dict[str, Any]:
         return self._get(f"/branches/{name}")
 
+    def merged_pull(self, sha: str) -> dict[str, Any] | None:
+        """The pull request whose merge made this commit, if one did."""
+        response = self._http.get(f"/commits/{sha}/pull")
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        pull = response.json()
+        return pull if pull["merged"] and pull["merge_commit_sha"] == sha else None
+
     def pulls(self) -> list[dict[str, Any]]:
         """Every pull request, open or not, newest first."""
         return self._pages("/pulls", state="all")

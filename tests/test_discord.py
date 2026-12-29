@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import discord
@@ -20,6 +21,7 @@ from controller.config import Discord
 from discord_bridge import bot, text
 from discord_bridge.client import Controller
 from discord_bridge.links import Links
+from tests import test_releases
 from tests.conftest import FIX, GREEN, RED, Factory
 from tests.fake_discord import (
     CHANNEL,
@@ -106,6 +108,7 @@ def test_a_task_from_form_to_merge(play: Any, factory: Factory) -> None:
                 "forge_halt",
                 "forge_pause",
                 "forge_recheck",
+                "forge_release",
                 "forge_resume",
                 "forge_retry",
                 "forge_review",
@@ -193,7 +196,8 @@ def test_every_command_and_button_is_refused_to_others(
             await world.new_task()
             before = factory.task
             for command in chat.commands:
-                options = {"task": "1"} if command["options"] else {}
+                names = {option["name"] for option in command["options"]}
+                options = dict.fromkeys(names & {"task", "release"}, "1")
                 # Discord sends guild commands only from their guild; anything else is dropped.
                 if "guild" in caller:
                     with pytest.raises(TimeoutError):
@@ -458,3 +462,40 @@ def test_long_scope_is_attached_in_full() -> None:
 )
 def test_task_names(given: str, task_id: int | None) -> None:
     assert text.parse_task(given) == task_id
+
+
+def test_a_release_is_announced_and_approved(play: Any, tmp_path: Path) -> None:
+    (tmp_path / "releases").mkdir()
+    releases = test_releases.World(tmp_path / "releases")
+
+    async def scenario(world: World) -> None:
+        chat = world.discord
+        world.factory = releases.factory
+        async with world.bot() as bridge:
+            nothing = await chat.command("forge_release")
+            assert nothing["content"].startswith("There is no release yet")
+            sha = releases.merge()
+            await bridge.poll()
+            assert not chat.posts(CHANNEL)  # nobody has to do anything yet
+            releases.ci(sha)
+            claimed = releases.claim()
+            assert claimed
+            releases.finish(claimed, checks=[{"name": "Opens /login", "ok": True}])
+            await bridge.poll()
+            [post] = chat.messages
+            assert post["content"].startswith(f"<@{RAHUL}> **R-001** is on staging")
+            assert "https://staging.test" in post["content"] and "all passed" in post["content"]
+
+            refused = await chat.command("forge_release", action="reject")
+            assert refused["content"].startswith("Not done")
+            refused = await chat.press(post, who=STRANGER)
+            assert refused["content"].startswith("Not allowed")
+            reply = await chat.press(post)
+            assert reply["content"].startswith("R-001 is approved for release.")
+            shown = await chat.command("forge_release", release="r-1")
+            assert "`APPROVED`" in shown["content"]
+            await bridge.poll()
+            assert "is approved for release" in chat.posts(CHANNEL)[-1]
+            assert not chat.posts(CHANNEL)[-1].startswith("<@")
+
+    play(scenario)

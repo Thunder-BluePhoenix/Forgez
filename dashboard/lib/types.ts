@@ -20,7 +20,14 @@ export type State =
 
 export type Kind = "plan" | "write_tests" | "implement" | "repair" | "review_fix" | "qa" | "triage";
 
-export type Me = { name: string; access: Access; project: string; repo: string };
+export type Me = {
+  name: string;
+  access: Access;
+  project: string;
+  repo: string;
+  /** Whether this project's merges go through staging. */
+  releases: boolean;
+};
 
 export type Task = {
   id: number;
@@ -145,5 +152,51 @@ export type Metrics = {
   failing: Record<string, { error: string; age: number }>;
   backup_age: number | null;
 };
+
+export type ReleaseState =
+  | "CHECKING"
+  | "READY"
+  | "DEPLOYING"
+  | "APPROVAL_PENDING"
+  | "APPROVED"
+  | "REJECTED"
+  | "FAILED"
+  | "SUPERSEDED";
+
+/** See controller/releases.py. */
+export type Release = {
+  id: number;
+  key: string;
+  sha: string;
+  since_sha: string | null;
+  state: ReleaseState;
+  reason: string;
+  pr_number: number;
+  pr_url: string;
+  merged_by: string;
+  tasks: string[];
+  commits: { sha: string; subject: string }[];
+  step: string;
+  artifact_sha256: string;
+  backup: string;
+  checks: { name: string; ok: boolean; detail: string }[];
+  patches: string[];
+  deployed_at: number | null;
+  decided_by: string;
+  decided_at: number | null;
+  created_at: number;
+  updated_at: number;
+};
+
+export type ReleaseEvent = {
+  id: number;
+  at: number;
+  actor: string;
+  from_state: ReleaseState;
+  to_state: ReleaseState;
+  reason: string;
+};
+
+export type ReleaseDetail = Release & { staging_url: string | null; events: ReleaseEvent[] };
 
 export type Alert = { id: number; at: number; key: string; message: string };

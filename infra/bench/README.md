@@ -54,7 +54,9 @@ Use a Linux machine that holds nothing a job must not reach, with Docker and Git
 4. Copy `templates/forge-pilot/` into the pilot repository, including its hidden files, and push it
    to `main`. For another app, change `FORGEZ_APP` in `.gitea/workflows/bench.yml`, and write
    `browser_tests/` for it.
-5. In Gitea, make all four checks required on `main`.
+5. In Gitea, make all four `(pull_request)` checks required on `main`. The same jobs run once more on
+   `main` after each merge, as `(push)` checks, which [releases](../staging/README.md) wait for. The
+   first push shows a failed `bench-test`, because the template has no tests yet.
 
 `project.yaml` already has the four check names. To leave a gate out, delete its job from the
 workflow, its name from the job `bench-environment`, and its check from `project.yaml` and Gitea.
@@ -70,7 +72,8 @@ Each gate is a job of its own, with its own container and site. One that fails d
 | `browser-test` | a browser test fails, a page has a JavaScript error or a server error, or there are no browser tests |
 | `bench-environment` | one of the others could not judge the commit |
 
-**Migration.** The old version is the commit the branch started from. The script installs it, checks
+**Migration.** The old version is the commit the branch started from. After a merge it is where `main`
+was before. The script installs it, checks
 out the new commit and runs `bench migrate`. It then migrates again, because each deployment repeats
 the `after_migrate` hooks. The report lists the patches that ran.
 

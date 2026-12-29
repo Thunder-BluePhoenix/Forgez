@@ -7,6 +7,7 @@ are the stand-ins from conftest.py. The engine does not run on, so tasks stay wh
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import tempfile
 import time
@@ -17,7 +18,7 @@ import uvicorn
 
 from adapters.omp import RunResult, Status
 from controller.api import create_app
-from controller.config import Config
+from controller.config import Config, Release
 from tests.conftest import (
     CHECK,
     MET,
@@ -49,6 +50,9 @@ class Demo:
     def __init__(self, folder: Path) -> None:
         self.factory = Factory(folder, max_cost_per_month_usd=40)
         self.factory.clock.now = time.time() - 9 * 3600
+        release = Release(checks=["Bench / test (push)"], staging_url="https://staging.test")
+        self.factory.config = self.factory.config.model_copy(update={"release": release})
+        self.factory.restart()
 
     def add(self, title: str, requirement: str, *acceptance: str) -> int:
         self.factory.clock.now += 300
@@ -79,6 +83,34 @@ class Demo:
         self.factory.gitea.report(head, result, CHECK)
         self.tick()
 
+    def release(self, title: str, *patches: str) -> None:
+        """A merge that goes to staging and passes there."""
+        f = self.factory
+        sha = f.gitea.merge(title, "rahul")
+        self.tick()
+        f.gitea.report(sha, "success", "Bench / test (push)")
+        self.tick()
+        releases = f.engine.releases.store
+        claimed = releases.claim()
+        assert claimed
+        f.clock.now += 240
+        checks = [
+            ("App installed", "pilot"),
+            ("Migration complete", ""),
+            ("Opens /api/method/ping", "HTTP 200"),
+            ("Opens /login", "HTTP 200"),
+        ]
+        releases.finish(
+            claimed["id"],
+            claimed["lease_token"],
+            True,
+            f"{sha[:10]} is on staging and passed every check there",
+            artifact_sha256=hashlib.sha256(sha.encode()).hexdigest(),
+            backup="/var/lib/forgez-staging/backups/R-001/site-database.sql.gz",
+            checks=json.dumps([{"name": n, "ok": True, "detail": d} for n, d in checks]),
+            patches=json.dumps(patches),
+        )
+
     def expect(self, task: int, state: str) -> None:
         found = self.factory.store.task(task)
         assert found["state"] == state, (task, found["state"], found["reason"])
@@ -106,6 +138,12 @@ class Demo:
         f.clock.now += 1500
         self.tick()
         self.expect(merged, "MERGED")
+        self.release("Merge pull request 'FZ-001: Normalize ledger names' (#1)")
+        releases = f.engine.releases
+        first = releases.store.all()[0]
+        releases.approve(first["id"], first["sha"], "rahul", "")
+        f.clock.now += 600
+        self.release("Merge pull request 'Update the logo' (#9)", "forge_pilot.patches.clean_title")
 
         review = self.add(
             "Reject journal entries that do not balance",

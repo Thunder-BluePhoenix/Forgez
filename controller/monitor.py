@@ -125,6 +125,8 @@ class Monitor:
         if self.config.discord and now - (self.bridge_read_at or self.started) > patience:
             found["bridge"] = "the Discord bridge has stopped reading updates"
 
+        found |= self.engine.releases.problems()
+
         if self.config.backups:
             newest = newest_backup(self.config.backups.dir)
             if newest is None:

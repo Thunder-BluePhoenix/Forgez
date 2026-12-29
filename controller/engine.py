@@ -28,6 +28,7 @@ from controller.evidence import failure_mark
 from controller.host import Host, measure, shortages
 from controller.monitor import Monitor
 from controller.prompts import build_prompt
+from controller.releases import Releases
 from controller.service import notify, take_slot
 from controller.states import ROLES, Kind, Phase, State
 from controller.store import Attempt, Conflict, Handoff, LeaseLost, Store, Task, task_key
@@ -97,6 +98,7 @@ class Engine:
         store.expire_all_leases()
         # Left behind by a controller that was killed. Nothing else uses this directory.
         shutil.rmtree(config.data_dir / "work", ignore_errors=True)
+        self.releases = Releases(self)
         self.monitor = Monitor(self)
 
     def tick(self) -> None:
@@ -104,6 +106,7 @@ class Engine:
             self.recover,
             self.read_inbox,
             self.reconcile,
+            self.follow_releases,
             self.dispatch,
             self.deliver,
             self.tidy,
@@ -128,6 +131,9 @@ class Engine:
         now, text = self.store.clock(), f"{type(error).__name__}: {error}"[:300]
         trouble = self.troubles.setdefault(what, Trouble(now, now, text))
         trouble.last, trouble.error = now, text
+
+    def follow_releases(self) -> None:
+        self.releases.watch()
 
     # Dispatch and execution
 

@@ -10,9 +10,11 @@ from typing import Any
 
 import discord
 
+from controller.releases import ReleaseState, release_key
 from controller.states import TERMINAL, State
 
 Entry = dict[str, Any]
+Release = dict[str, Any]
 Task = dict[str, Any]
 
 LIMIT = 2000  # Discord's cap on one message
@@ -45,6 +47,24 @@ SILENT = (
     "**Alert:** the controller has not answered for 5 minutes. No task moves until it runs again."
     " On its machine, look at `systemctl status forgez-controller`."
 )
+
+
+# The steps of a release that people hear about. The others are in the dashboard.
+RELEASE_NEWS = {
+    ReleaseState.APPROVAL_PENDING: "is on staging and waits for approval",
+    ReleaseState.APPROVED: "is approved for release",
+    ReleaseState.REJECTED: "is rejected",
+    ReleaseState.FAILED: "did not pass",
+}
+RELEASE_NEXT = {
+    ReleaseState.APPROVAL_PENDING: "Try it on staging. Then approve it with the button or"
+    " `/forge_release`, or reject it with a note. Approval deploys nothing to production.",
+    ReleaseState.APPROVED: "A person can now take this exact version to production. ForgeZ does"
+    " not do that.",
+    ReleaseState.REJECTED: "Fix it with a new task, or try it again with `/forge_release`.",
+    ReleaseState.FAILED: "Read the reason, then fix it with a new task or try it again with"
+    " `/forge_release`.",
+}
 
 
 def safe(text: str, limit: int = 600) -> str:
@@ -123,6 +143,41 @@ def update(entries: list[Entry], task: Task) -> str:
 def alert(entry: Entry) -> str:
     kind = "Alert" if entry["kind"] == "raised" else "Cleared"
     return f"**{kind}:** {safe(entry['message'])}"
+
+
+def release(shown: Release) -> str:
+    """How a release stands, with what a person needs to decide."""
+    state = ReleaseState(shown["state"])
+    lines = [f"**{shown['key']}** `{state}`", safe(shown["reason"])]
+    if state is ReleaseState.DEPLOYING:
+        lines[-1] = safe(shown["step"])
+    if shown["tasks"]:
+        lines.append(f"Tasks: {safe(', '.join(shown['tasks']))}")
+    if shown["checks"]:
+        failed = [check["name"] for check in shown["checks"] if not check["ok"]]
+        result = f"failed: {safe(', '.join(failed))}" if failed else "all passed"
+        lines.append(f"Checks on staging: {result}. Patches that ran: {len(shown['patches'])}")
+    lines.append(f"**Evidence:** commit `{shown['sha'][:10]}` · {shown['pr_url']}")
+    if shown["staging_url"]:
+        lines.append(f"Staging: {shown['staging_url']}")
+    if state in RELEASE_NEXT:
+        lines.append(f"**Next:** {RELEASE_NEXT[state]}")
+    return fit("\n".join(lines))
+
+
+def release_news(event: Entry, shown: Release) -> str:
+    """One step of a release. ``shown`` may already be further along."""
+    state = ReleaseState(event["to_state"])
+    lines = [f"**{release_key(event['release_id'])}** {RELEASE_NEWS[state]}."]
+    if shown["state"] == state:
+        return fit(f"{lines[0]}\n{release(shown)}")
+    return fit(f"{lines[0]}\n{safe(event['reason'])}")
+
+
+def parse_release(text: str) -> int | None:
+    """``R-001``, ``r-1`` and ``1`` all name release 1."""
+    match = re.fullmatch(r"(?:r-)?0*([1-9]\d{0,8})", text.strip(), re.IGNORECASE)
+    return int(match[1]) if match else None
 
 
 def status(task: Task, project_paused: bool) -> str:

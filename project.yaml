@@ -83,6 +83,16 @@ alerts:
 #   keep: 14
 #   max_age_hours: 36
 
+# Uncomment to take each merge to a staging site and wait for approval there. The checks are the
+# ones that CI runs on main after a merge. See infra/staging/README.md.
+# release:
+#   checks:
+#     - Bench verification / bench-test (push)
+#     - Bench verification / migration-test (push)
+#     - Bench verification / browser-test (push)
+#   infra_checks: ["Bench verification / bench-environment (push)"]
+#   staging_url: https://staging.example.com
+
 # Uncomment to use the Discord bridge. README.md says where to find the IDs.
 # discord:
 #   guild_id: 0                    # the server

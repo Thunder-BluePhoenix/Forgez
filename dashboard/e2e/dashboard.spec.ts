@@ -42,7 +42,8 @@ test("the session is out of reach of scripts and ends at sign-out", async ({ pag
 
 test("the board, a task and the usage page fit a phone", async ({ page }) => {
   await signIn(page, "demo-read");
-  for (const path of ["", "/approvals", "/usage", "/tasks/FZ-002", "/tasks/FZ-006"]) {
+  const pages = ["", "/approvals", "/releases", "/usage"];
+  for (const path of [...pages, "/tasks/FZ-002", "/tasks/FZ-006", "/releases/R-002"]) {
     await page.goto(`/p/pilot${path}`);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
     const wider = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
@@ -80,6 +81,37 @@ test("read access has no commands", async ({ page }) => {
   await expect(page.getByText("Someone with approve access has to approve this")).toBeVisible();
   // Only signing out is left.
   await expect(page.getByRole("button")).toHaveCount(1);
+});
+
+test("a release is judged with its evidence, and approved for its exact commit", async ({
+  page,
+  request,
+}) => {
+  await signIn(page, "demo-work");
+  await page.getByRole("link", { name: "Releases" }).click();
+  await expect(page.getByRole("link", { name: /R-001/ })).toContainText("Approved for release");
+  await page.getByRole("link", { name: /R-002/ }).click();
+  await expect(page.getByText("Someone with approve access has to decide.")).toBeVisible();
+  await expect(page.getByRole("listitem").filter({ hasText: "Opens /login" })).toContainText(
+    "Passed",
+  );
+  await expect(page.getByText("forge_pilot.patches.clean_title")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open staging" })).toHaveAttribute(
+    "href",
+    "https://staging.test",
+  );
+  await page.getByRole("button", { name: "Sign out" }).click();
+
+  await signIn(page, "demo-approve");
+  await page.getByRole("link", { name: /Approvals/ }).click();
+  await page.getByRole("link", { name: /R-002/ }).click();
+  await page.locator("summary", { hasText: "Reject it" }).click();
+  await page.getByLabel("What is wrong").fill("The logo is too small.");
+  await page.getByRole("button", { name: "Reject this release" }).click();
+  await expect(page.getByLabel("Now").getByText("The logo is too small.")).toBeVisible();
+  const headers = { Authorization: "Bearer demo-approve" };
+  const release = await (await request.get(`${CONTROLLER}/releases/2`, { headers })).json();
+  expect(release).toMatchObject({ state: "REJECTED", decided_by: "rahul" });
 });
 
 test("a page follows what others do", async ({ page, request }) => {

@@ -166,6 +166,18 @@ class Operator(Strict):
     access: Access = Access.APPROVE
 
 
+class Release(Strict):
+    """What happens after a merge. The staging service has its own config and identity."""
+
+    # Commit-status contexts of the merged commit, exactly as Gitea shows them.
+    checks: list[str] = Field(min_length=1)
+    infra_checks: list[str] = []
+    # The staging service's own token. It can report on a deployment and nothing else.
+    token_env: str = "FORGEZ_STAGING_TOKEN"
+    # Where people look at the release before they approve it.
+    staging_url: str | None = Field(default=None, pattern=r"^https?://")
+
+
 class Discord(Strict):
     """Settings for the Discord bridge. The controller itself does not use them."""
 
@@ -206,6 +218,7 @@ class Config(Strict):
     discord: Discord | None = None
     alerts: Alerts = Alerts()
     backups: Backups | None = None
+    release: Release | None = None
 
     @field_validator("operators", mode="before")
     @classmethod
