@@ -180,7 +180,7 @@ class History:
         self.clock = Clock()
         self.config = with_routing(make_config(tmp_path), developer, **rules)
         self.store = Store(tmp_path / "forgez.db", self.clock)
-        self.store.add_project("pilot", "products/pilot", "main")
+        self.store.add_project("pilot", "products/pilot", "main", None)
         self.router = Router(self.config, self.store)
 
     def add(self, profile: str, good: int, bad: int, cost: float, model: str = "") -> None:

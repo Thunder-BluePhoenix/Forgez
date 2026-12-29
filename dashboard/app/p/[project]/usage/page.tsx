@@ -3,8 +3,8 @@ import Link from "next/link";
 
 import { Shell } from "@/components/shell";
 import { get, open } from "@/lib/controller";
-import type { Metrics, ModelRecord, Models, Report, Task } from "@/lib/types";
-import { count, isOpen, money, plural, ROLE, span } from "@/lib/words";
+import type { Metrics, ModelRecord, Models, Month, Report, Task } from "@/lib/types";
+import { count, isOpen, money, monthly, plural, ROLE, span } from "@/lib/words";
 
 export const metadata: Metadata = { title: "Usage" };
 
@@ -29,6 +29,7 @@ export default async function Usage({ params }: { params: Promise<{ project: str
         Agents have spent <strong>{money(metrics.cost_usd)}</strong> on{" "}
         {plural(opened.tasks.length, "task")}. Open tasks may still spend up to {money(committed)}.
       </p>
+      <ThisMonth month={opened.status.month} />
       <p className="small">
         This is the price OMP gives for each run. For a model you use through a subscription, it is
         not what you are billed.
@@ -184,6 +185,21 @@ function standing(model: ModelRecord, next: boolean): string {
   ]
     .filter(Boolean)
     .join(", ");
+}
+
+function ThisMonth({ month }: { month: Month }) {
+  if (month.budget_usd === null) return <p>{monthly(month)}</p>;
+  return (
+    <>
+      <p>
+        {monthly(month)}
+        {month.reserved_usd > 0 && `, and running agents may use ${money(month.reserved_usd)}`}
+      </p>
+      <div className="meter">
+        <i style={{ width: `${Math.min(1, month.spent_usd / month.budget_usd) * 100}%` }} />
+      </div>
+    </>
+  );
 }
 
 /** Each bar is a task's cost, on one scale, with a tick at its limit. */

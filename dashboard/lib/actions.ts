@@ -8,7 +8,7 @@ import type { Task } from "./types";
 
 export type Answer = { error?: string; done?: string };
 
-/** Everything the dashboard can ask of a controller. Merging and deploying are not here. */
+/** Everything the dashboard can ask of a controller. Merging and production are not here. */
 const COMMANDS = {
   approve: "Approved. An agent takes it next.",
   retry: "Released. An agent takes it next.",
@@ -33,10 +33,39 @@ async function explain(work: () => Promise<void>): Promise<string | undefined> {
       return error.message;
     }
     if (error instanceof Unreachable) {
-      return `${error.message} Look at the task before you try again.`;
+      return `${error.message} Look at how things stand before you try again.`;
     }
     throw error;
   }
+}
+
+/** What a person can decide about a release. None of these reaches production. */
+const RELEASE_COMMANDS = {
+  approve: "Approved for release. Nothing was deployed to production.",
+  reject: "Rejected.",
+  retry: "Trying again, starting with CI.",
+} as const;
+
+export type ReleaseCommand = keyof typeof RELEASE_COMMANDS;
+
+export async function releaseCommand(
+  project: string,
+  id: number,
+  name: ReleaseCommand,
+  form: FormData,
+): Promise<Answer> {
+  if (!Object.hasOwn(RELEASE_COMMANDS, name) || !Number.isSafeInteger(id)) {
+    return { error: "There is no such command." };
+  }
+  const note = String(form.get("note") ?? "").trim();
+  const body = {
+    approve: { sha: String(form.get("sha") ?? ""), note },
+    reject: { note },
+    retry: {},
+  }[name];
+  const error = await explain(() => post(project, `/releases/${id}/${name}`, body));
+  refresh();
+  return error ? { error } : { done: RELEASE_COMMANDS[name] };
 }
 
 /** ``taskId`` is null for the whole project. The arguments come from the browser: trust none. */

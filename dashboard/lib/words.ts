@@ -1,4 +1,4 @@
-import type { AuditEntry, Kind, QaReport, State, Task } from "./types";
+import type { AuditEntry, Kind, Month, QaReport, Release, State, Task } from "./types";
 
 /** The stations every task passes, in order. */
 export const STATIONS = ["Approval", "Brief", "Tests", "Build", "CI", "QA", "Review"] as const;
@@ -111,9 +111,42 @@ export function headline(task: Task): string {
     case "CANCELLED":
       return "Cancelled";
     default:
-      return "Waiting for an agent";
+      return task.waits_for ? "Waiting" : "Waiting for an agent";
   }
 }
+
+export function releaseTone(release: Release): Tone {
+  switch (release.state) {
+    case "APPROVAL_PENDING":
+      return "you";
+    case "FAILED":
+      return "stopped";
+    case "APPROVED":
+      return "done";
+    case "REJECTED":
+    case "SUPERSEDED":
+      return "off";
+    default:
+      return "moving";
+  }
+}
+
+export const releaseWaits = (release: Release) => ["you", "stopped"].includes(releaseTone(release));
+
+export const RELEASE: Record<Release["state"], string> = {
+  CHECKING: "CI is testing the merged code",
+  READY: "Waiting for the staging service",
+  DEPLOYING: "Going to staging",
+  APPROVAL_PENDING: "On staging, needs approval",
+  APPROVED: "Approved for release",
+  REJECTED: "Rejected",
+  FAILED: "Did not pass",
+  SUPERSEDED: "Replaced by a newer one",
+};
+
+/** What a release brings, in one line. */
+export const contents = ({ tasks, commits, sha }: Release) =>
+  tasks.length ? tasks.join(", ") : (commits[0]?.subject ?? `Commit ${sha.slice(0, 10)}`);
 
 /** The state in which a stopped task was, read from its own trail. */
 export function stoppedIn(audit: AuditEntry[]): State | null {
@@ -129,6 +162,9 @@ export const sentence = (text: string) => text.charAt(0).toUpperCase() + text.sl
 
 export const money = (value: number) =>
   value.toLocaleString("en-US", { style: "currency", currency: "USD" });
+
+export const monthly = ({ budget_usd, spent_usd }: Month) =>
+  `${money(spent_usd)}${budget_usd === null ? "" : ` of ${money(budget_usd)}`} spent this month`;
 
 export const count = (value: number) =>
   value.toLocaleString("en-US", { notation: value < 10_000 ? "standard" : "compact" });

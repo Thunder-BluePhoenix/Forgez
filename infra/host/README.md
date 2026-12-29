@@ -8,9 +8,60 @@ up the databases every day. They need Linux with systemd 254 or newer and Python
 | `forgez-controller.service` | The controller and its agents |
 | `forgez-discord.service` | The Discord bridge |
 | `forgez-dashboard.service` | The web dashboard |
+| `forgez-runner.service` | The CI runner, if the one command set up this machine |
+| `forgez-gitea.socket`, `.service` | Gitea on `localhost:3001`, if the one command set up this machine |
 | `forgez-backup.service`, `.timer` | A daily backup of both databases |
+| `forgez-controller@`, `forgez-discord@`, `forgez-backup@` | The same for [each further project](#several-projects) |
+| `forgez-slots.conf` | How many agents may run at a time in all projects together |
 
-## Set up
+## One command
+
+`install.sh` in the root of this repository does all the steps on this page, and installs Gitea and
+its runner too. It is for a new machine: it stops if `/etc/forgez/project.yaml` was made by hand.
+
+| What | Where |
+| --- | --- |
+| Your Gitea password and dashboard token | `/etc/forgez/sign-in.txt`, only for root |
+| Settings and secrets | `/etc/forgez/` |
+| Gitea, in the container `forgez-gitea` | `/var/lib/forgez-gitea/` |
+| The output of each setup command | `/var/log/forgez-setup.log` |
+
+- **Run it again at any time.** It keeps your edits to `project.yaml`, your secrets and your data, and
+  does only what is missing. It restarts the services, which puts a running task back in the queue.
+- **Only this machine can open it.** The dashboard is on `localhost:3000` and Gitea on
+  `localhost:3001`. From another computer, open an SSH tunnel with
+  `ssh -L 3000:localhost:3000 -L 3001:localhost:3001 SERVER`, or see
+  [Web dashboard](#web-dashboard) for a proxy.
+- **CI shares the machine.** Jobs run code that agents wrote, in containers without extra rights.
+  They can reach the network and Gitea's sign-in page, but not the controller. Use a machine that
+  holds nothing else of value. For a stronger wall, put the runner on
+  [a machine of its own](../bench/README.md#set-up).
+- **Gitea is not in the daily backup.** Back up `/var/lib/forgez-gitea` as well.
+- **Without a terminal**, `--no-questions` takes `FORGEZ_OWNER`, `ANTHROPIC_API_KEY` and
+  `OPENAI_API_KEY` from the environment: `curl ... | sudo -E bash -s -- --no-questions`.
+
+### On a Mac or Windows
+
+ForgeZ needs systemd, `bubblewrap` and Linux containers. So the same command makes an Ubuntu 26.04 just
+for ForgeZ, and everything on this page is inside it.
+
+| | macOS | Windows |
+| --- | --- | --- |
+| Ubuntu runs in | A virtual machine made with [Lima](https://lima-vm.io) | WSL, as the distribution `ForgeZ` |
+| It takes | 4 processors, 8 GB of memory, up to 80 GB of disk | Up to half of the memory, unless your `.wslconfig` says otherwise |
+| Starts | When you log in | When you sign in |
+| Open a shell in it | `LIMA_HOME=~/.forgez/vm ~/.forgez/lima-*/bin/limactl shell forgez` | `wsl -d ForgeZ` |
+
+- **Agents cannot see your files.** No folder of the Mac is shared. In WSL, the Windows drives and
+  Windows programs are turned off for this distribution. WSL is still a weaker wall than a separate
+  machine, because all distributions share one kernel.
+- **It stops when the computer sleeps.** Tasks go on when it wakes up. For work around the clock, use a
+  server.
+- **To remove it with all its data**, first copy what you need. On a Mac: `forgez stop`, then
+  `LIMA_HOME=~/.forgez/vm ~/.forgez/lima-*/bin/limactl delete forgez`. On Windows:
+  `wsl --unregister ForgeZ`.
+
+## Set up by hand
 
 ForgeZ also needs Git and `bubblewrap`. Run these as root, from a clone of this repository.
 
@@ -103,6 +154,55 @@ only you use it, a private network such as a VPN is safer than a public address.
 
 After an update of ForgeZ, build again and run `systemctl restart forgez-dashboard`.
 
+## Several projects
+
+Each further product gets a controller of its own, with its own Linux user, database, secrets, bot
+account, budget and backups. No project can read another's files, and a stop, a crash or a spent
+budget in one does not touch the others. The dashboard shows them all.
+
+1. Copy the units. Set how many agents this machine can run at a time, one line for each in
+   `forgez-slots.conf`:
+
+   ```sh
+   cp infra/host/*@.* /etc/systemd/system/ && systemctl daemon-reload
+   cp infra/host/forgez-slots.conf /etc/tmpfiles.d/
+   systemd-tmpfiles --create /etc/tmpfiles.d/forgez-slots.conf
+   ```
+
+   Set `agent_slots: /run/forgez/agents` in the `project.yaml` of the first project and restart it.
+   New projects copy that. Free slots go to whichever project asks first, so keep
+   `concurrent_writers` below the number of slots, or one project can take them all.
+
+2. Write the new project's files, as root in `/opt/forgez`:
+
+   ```sh
+   .venv/bin/python -m controller.new_project adhyayan --repo products/adhyayan \
+     --from /etc/forgez/project.yaml --monthly-budget 50 --app /root/adhyayan
+   ```
+
+   It takes the models, limits and checks from the first project. It also copies people's operator
+   tokens, so that one sign-in opens both, and the model keys. For a separate bill, or to revoke
+   one project alone, give each project its own keys. `--app` writes a new Frappe app from the
+   template, ready to push. For an app that exists, leave `--app` out, or use it to get
+   `.gitea/workflows/bench.yml` and `AGENTS.md` to copy.
+
+3. Follow the steps it prints. They create the user, the bot, the webhook and the services. If a
+   model uses a subscription, log in once more as `forgez-NAME`, with
+   `/var/lib/forgez-NAME/.forgez/openai` as the directory.
+
+4. Give the project a CI runner of its own: register it with a token from the settings of the
+   project's repository in Gitea, not with one for all of Gitea. It then takes no other project's
+   jobs. A project you trust less belongs on a runner on another machine.
+
+5. For Discord, create a second app and bot, and give the project its own channel. Two projects
+   cannot share a bot, because each bridge refuses commands from other channels. Add a `discord`
+   section with `controller_url: http://127.0.0.1:PORT`, write `discord.env` next to the project's
+   `controller.env`, and start `forgez-discord@NAME`.
+
+The rest of this page applies to each project, with its own names: `forgez-controller@NAME`,
+`/etc/forgez/projects/NAME/`, `/var/lib/forgez-NAME/` and `/var/backups/forgez-NAME/`. An emergency
+stop covers one project. To stop them all, run `systemctl stop 'forgez-controller*'`.
+
 ## How it behaves
 
 - **Crash or kill:** systemd ends what is left of the agents and starts the controller again after 5
@@ -128,7 +228,10 @@ Discord and to the log. The limits are under `alerts` in `project.yaml`.
 | CI has not finished | Reads the status every 30 seconds, and stops the task after `ci_timeout_minutes` | The runner in Gitea |
 | Disk, memory or load | Starts no new agent | Old containers and files on this machine |
 | Something keeps failing | Keeps trying. Starts no agent while Gitea is away | The error in the message |
+| This month's budget does not cover a task | Starts no run of that task | Raise `max_cost_per_month_usd` and restart, or wait for the next month |
 | Bridge stopped reading | Keeps all updates for later | `systemctl status forgez-discord` |
+| Staging service stopped asking for work | Offers the release until the service returns | `systemctl status forgez-staging` on its machine |
+| `main` has a commit nobody listed merged | Does not send it to staging | Who can push to `main` in Gitea |
 | Old or missing backup | Nothing | `systemctl status forgez-backup` |
 
 A task that uses up its repairs or its budget stops and asks for a person in its own thread.

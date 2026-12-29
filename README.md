@@ -24,6 +24,9 @@ DRAFT -> APPROVED -> QUEUED -> RUNNING (lead confirms the criteria)
 
 Only a commit that QA has checked and CI has passed can reach `REVIEW_PENDING`.
 
+What you merge can go on to a staging site, where it waits for your release approval. ForgeZ never
+deploys to production. See [Release to staging](infra/staging/README.md).
+
 A task that needs a person stops in `BLOCKED` or `ESCALATED`.
 
 - **Expected failure.** The first commit contains only tests. CI must fail on it, and that failure
@@ -38,6 +41,13 @@ A task that needs a person stops in `BLOCKED` or `ESCALATED`.
   tells the controller to look; it decides from the status of the task's current commit.
 - **Cancelled is not broken.** Gitea reports a cancelled job as a failed commit status. The
   controller reads the job itself and stops for a person instead of repairing.
+- **One task per file.** The lead names the files a task will change. Until that task is merged or
+  cancelled, others that need one of them wait. They then start from the merged result. Unrelated
+  tasks run side by side, up to `concurrent_writers`. If an agent changes a file that another task
+  holds, its work is rejected.
+- **A budget for the month.** With `max_cost_per_month_usd`, a run starts only if all its task may
+  still spend fits in what is left, after what running agents may use. The month follows the
+  machine's clock. Prices are the ones OMP reports, also for a subscription.
 - **The agent cannot push.** It works in a throwaway checkout with no Git credentials. The
   controller checks the files, then commits and pushes from its own clone.
 
@@ -68,6 +78,48 @@ only the controller starts the next run. Each handoff is in the audit trail and 
 
 ## Set up
 
+### One command
+
+**Ubuntu 26.04**, with 25 GB of free disk and 8 GB of memory:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Thunder-BluePhoenix/Forgez/main/install.sh | sudo bash
+```
+
+**macOS 14 or newer** (15.5 on Intel), with 40 GB of free disk and 16 GB of memory:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Thunder-BluePhoenix/Forgez/main/install.sh | bash
+```
+
+**Windows 10 or 11**, with 40 GB of free disk and 16 GB of memory, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/Thunder-BluePhoenix/Forgez/main/install.ps1 | iex
+```
+
+It asks for your name, your model keys or ChatGPT sign-in, and Discord if you want it. Then it installs
+and starts everything: Gitea with a protected pilot repository, the test runner and
+its Frappe Bench image, OMP, the controller, the web dashboard and daily backups. The first time takes
+10 to 30 minutes. On a Mac or Windows, ForgeZ runs in a small Ubuntu of its own. If Windows has no WSL
+yet, the command installs it and asks you to restart and run it again.
+
+Then open <http://localhost:3000> for the dashboard and <http://localhost:3001> for Gitea. These
+commands need `sudo` on Ubuntu only:
+
+| Command | Effect |
+| --- | --- |
+| `forgez setup` | Finishes a setup that stopped, or adds a key, a sign-in or Discord |
+| `forgez check` | Shows what works, what does not and what to do next |
+| `forgez sign-in` | Shows your Gitea password and dashboard token |
+| `forgez logs` | Shows the last messages of the controller, or of the service you name |
+| `forgez update` | Makes a backup, then gets and starts the newest ForgeZ |
+| `forgez stop`, `forgez start` | On a Mac or Windows, turns the Ubuntu with everything in it off or on |
+
+See [what it sets up](infra/host/README.md#one-command) and its limits.
+
+### By hand
+
 You need Python 3.13, Git, OMP, a Gitea server with Actions and, on Linux, `bubblewrap`.
 
 ```sh
@@ -89,7 +141,8 @@ pip install -e '.[dev]'
    put an HTTPS proxy in front of it if Gitea runs on another machine.
 
 To keep it running on a server, with restarts, alerts and backups, follow
-[the operating guide](infra/host/README.md).
+[the operating guide](infra/host/README.md). It also shows how to add
+[more products](infra/host/README.md#several-projects).
 
 ### Models and sign-in
 
@@ -240,6 +293,7 @@ You need a Discord server that you manage and a text channel for ForgeZ, for exa
 | `/forge_cancel` | Ends the task and stops its agent. |
 | `/forge_retry` | Runs the agent again on a stopped task, with an optional note and extra budget. |
 | `/forge_recheck` | Reads CI again for a blocked task. |
+| `/forge_release` | Shows a release on its way to staging. With `action`: approve, reject or retry it. |
 | `/forge_review` | Asks the reviewers in Gitea to review a commit that passed CI. |
 
 In a task's thread you can leave the task out. Elsewhere, name it, as in `task: FZ-001`.
@@ -277,6 +331,10 @@ api localhost:8080/tasks/1            # state, attempts, cost and audit trail
 | `GET /alerts?after={id}` | Open alerts, and those raised and cleared after that one. |
 | `POST /sessions`, `DELETE /sessions/current` | Trade an operator token for a 14-day session token, and end it. |
 | `GET /tasks/{id}/pull` | The checks, files and reviews that Gitea has for the task's pull request. |
+| `GET /releases`, `/releases/{id}` | What went to staging, with its checks, patches and artifact. |
+| `POST /releases/{id}/approve` | Approve the exact commit in `sha` for release. Deploys nothing. |
+| `POST /releases/{id}/reject`, `/retry` | Reject it with a `note`, or test and deploy it to staging again. |
+| `GET /release-events?after={id}` | Every step of every release after that one, in order. |
 | `GET /healthz` | `200` while the engine moves, else `503`. Needs no token. |
 | `GET /audit?after={id}` | Every task's audit entries after that one, in order. |
 | `POST /tasks/{id}/retry` | Run the agent again on a blocked or escalated task. Takes `note`, `rewrite_tests` and `add_budget_usd`. |
@@ -297,7 +355,10 @@ Each operator has an access level: `read`, `work` or `approve`. See
   environment as its own check, listed in `infra_checks`. Read the tests during review.
 - Model results do not include a person's review, and a small task counts as much as a large one.
 - If the controller is killed during a run, only the model calls that had finished are counted.
-- One controller process serves one repository.
+- One controller process serves one repository. For more products, run
+  [several projects](infra/host/README.md#several-projects) on one machine.
+- A merged task is not merged into the branches of tasks that already have commits. If you change
+  `main` yourself, a pull request may need you to resolve a conflict.
 
 ## Tests
 

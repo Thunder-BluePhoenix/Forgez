@@ -12,13 +12,14 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Literal
 
 import discord
 import httpx
 from discord import app_commands
 
 from controller.config import Config
+from controller.releases import ReleaseState
 from controller.service import notify
 from controller.states import State
 from controller.store import DRAFT_CREATED
@@ -57,7 +58,7 @@ class Bridge(discord.Client):
     async def setup_hook(self) -> None:
         guild = discord.Object(id=self.settings.guild_id)
         add_commands(self, guild)
-        self.add_dynamic_items(ApproveButton)
+        self.add_dynamic_items(ApproveButton, ReleaseButton)
         await self.tree.sync(guild=guild)
         self._feed = asyncio.create_task(self._follow())
         self._beat = asyncio.create_task(self._tell_service_manager())
@@ -218,6 +219,7 @@ class Bridge(discord.Client):
         try:
             await self._poll_alerts()
             await self._poll_tasks()
+            await self._poll_releases()
         except (httpx.HTTPError, Refused):
             await self._controller_silent()
             raise
@@ -258,6 +260,27 @@ class Bridge(discord.Client):
             self.links.alert_place = alert["id"]
         if anew:
             self.links.alert_place = page["last_id"]
+
+    async def _poll_releases(self) -> None:
+        place = self.links.release_place
+        page = await self.controller.get("/release-events", after=place or 0)
+        if place is None or page["last_id"] < place:
+            self.links.release_place = page["last_id"]
+            return
+        for event in page["entries"]:
+            if event["to_state"] in text.RELEASE_NEWS:
+                shown = await self.controller.get(f"/releases/{event['release_id']}")
+                now = shown["state"] == event["to_state"]
+                options: dict[str, Any] = {}
+                if now and shown["state"] == ReleaseState.APPROVAL_PENDING:
+                    options["view"] = release_view(shown)
+                await self._say(
+                    text.release_news(event, shown),
+                    call=now and event["to_state"] in ("APPROVAL_PENDING", "FAILED"),
+                    nonce=f"forgez-release-{event['id']}",
+                    **options,
+                )
+            self.links.release_place = event["id"]
 
     async def _poll_tasks(self) -> None:
         while True:
@@ -343,6 +366,53 @@ class ApproveButton(
 def approve_view(task: dict[str, Any]) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
     view.add_item(ApproveButton(task["id"], task["revision"]))
+    return view
+
+
+async def approve_release(bridge: Bridge, who: str, release: int, sha: str, note: str = "") -> str:
+    body = {"sha": sha, "note": note}
+    done = await bridge.controller.post(who, f"/releases/{release}/approve", body)
+    return f"{done['key']} is approved for release. Nothing was deployed to production."
+
+
+class ReleaseButton(
+    discord.ui.DynamicItem[discord.ui.Button[discord.ui.View]],
+    template=r"forgez:release:(?P<release>\d+):(?P<sha>[0-9a-f]+)",
+):
+    """Approves the exact commit that the message is about."""
+
+    def __init__(self, release: int, sha: str) -> None:
+        super().__init__(
+            discord.ui.Button(
+                label="Approve release",
+                style=discord.ButtonStyle.success,
+                custom_id=f"forgez:release:{release}:{sha}",
+            )
+        )
+        self.release, self.sha = release, sha
+
+    @classmethod
+    async def from_custom_id(
+        cls, interaction: Interaction, item: discord.ui.Item[Any], match: re.Match[str], /
+    ) -> ReleaseButton:
+        return cls(int(match["release"]), match["sha"])
+
+    async def callback(self, interaction: Interaction) -> None:
+        bridge = bridge_of(interaction)
+        done = await bridge.answer(
+            interaction, lambda who: approve_release(bridge, who, self.release, self.sha)
+        )
+        if done and interaction.message:
+            try:
+                await interaction.message.edit(view=None)
+            except discord.HTTPException as error:
+                # Harmless: an approved release cannot be approved again.
+                log.info("could not remove the Approve button: %s", error)
+
+
+def release_view(release: dict[str, Any]) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    view.add_item(ReleaseButton(release["id"], release["sha"]))
     return view
 
 
@@ -495,6 +565,43 @@ def add_commands(bridge: Bridge, guild: discord.Object) -> None:
                 return text.overview(tasks, project, threads)
             shown = await controller.get(f"/tasks/{bridge.which(interaction, task)}")
             return text.status(shown, bool(project["paused"]))
+
+        await bridge.answer(interaction, work)
+
+    @tree.command(
+        name="forge_release",
+        description="Show a release, or decide about it; never touches production",
+        guild=guild,
+    )
+    @app_commands.describe(
+        action="Leave empty to only look",
+        release="R-001. Leave empty for the newest.",
+        note="Your reason. A rejection needs one.",
+    )
+    async def forge_release(
+        interaction: Interaction,
+        action: Literal["approve", "reject", "retry"] | None = None,
+        release: str | None = None,
+        note: str = "",
+    ) -> None:
+        async def work(who: str) -> str:
+            if release is None:
+                known = await controller.get("/releases")
+                if not known:
+                    return "There is no release yet. The next merge starts one."
+                number = known[0]["id"]
+            else:
+                number = text.parse_release(release)
+                if number is None:
+                    raise Refused("write the release as R-001 or 1")
+            shown = await controller.get(f"/releases/{number}")
+            if action is None:
+                return text.release(shown)
+            if action == "approve":
+                return await approve_release(bridge, who, number, shown["sha"], note)
+            body = {"note": note} if action == "reject" else {}
+            changed = await controller.post(who, f"/releases/{number}/{action}", body)
+            return f"{changed['key']} is now {changed['state']}."
 
         await bridge.answer(interaction, work)
 

@@ -3,12 +3,12 @@ import type { ReactNode } from "react";
 
 import { leave } from "@/lib/actions";
 import { signedIn, type Opened } from "@/lib/controller";
-import { waitsForPerson } from "@/lib/words";
+import { releaseWaits, waitsForPerson } from "@/lib/words";
 
 import { Live } from "./live";
 import { Notice } from "./notice";
 
-type Page = "board" | "approvals" | "usage";
+type Page = "board" | "approvals" | "releases" | "usage";
 
 /** The frame of every page of a project. */
 export async function Shell({
@@ -22,8 +22,8 @@ export async function Shell({
   always?: boolean;
   children: ReactNode;
 }) {
-  const { project, me, tasks } = opened;
-  const waiting = tasks.filter(waitsForPerson).length;
+  const { project, me, tasks, releases } = opened;
+  const waiting = tasks.filter(waitsForPerson).length + releases.filter(releaseWaits).length;
   const several = (await signedIn()).length > 1;
   const tab = (name: Page, href: string, label: ReactNode) => (
     <Link href={href} aria-current={page === name ? "page" : undefined}>
@@ -53,6 +53,7 @@ export async function Shell({
               {waiting > 0 && <b aria-label={`${waiting} waiting`}>{waiting}</b>}
             </>,
           )}
+          {me.releases && tab("releases", `/p/${project}/releases`, "Releases")}
           {tab("usage", `/p/${project}/usage`, "Usage")}
         </nav>
         <form action={leave}>

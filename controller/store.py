@@ -14,16 +14,19 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from controller.policy import overlap
 from controller.states import TERMINAL, TRANSITIONS, Kind, State
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY, repo TEXT NOT NULL, base_branch TEXT NOT NULL,
   paused INTEGER NOT NULL DEFAULT 0,
-  halted TEXT NOT NULL DEFAULT ''
+  halted TEXT NOT NULL DEFAULT '',
+  monthly_budget_usd REAL
 );
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -61,7 +64,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL,
   failure_mark TEXT NOT NULL DEFAULT '',
-  same_failures INTEGER NOT NULL DEFAULT 0
+  same_failures INTEGER NOT NULL DEFAULT 0,
+  -- Files and directories that this task changes, from the lead's plan and its own commits.
+  files TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS attempts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -77,6 +82,8 @@ CREATE TABLE IF NOT EXISTS attempts (
   profile TEXT NOT NULL DEFAULT '', billing TEXT NOT NULL DEFAULT 'api',
   -- What CI, QA and the lead showed about this run's work. NULL: nothing yet.
   verdict TEXT CHECK (verdict IN ('good', 'bad')),
+  -- The most it may spend. It counts against the month's budget until the run ends.
+  reserved_usd REAL NOT NULL DEFAULT 0,
   UNIQUE (task_id, number)
 );
 -- One writer per task, enforced by the database and not only by the dispatcher.
@@ -119,6 +126,30 @@ CREATE TABLE IF NOT EXISTS alerts (
 CREATE TABLE IF NOT EXISTS sessions (
   digest TEXT PRIMARY KEY, operator TEXT NOT NULL, expires_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS releases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  sha TEXT NOT NULL,
+  since_sha TEXT,  -- the last approved release when this one was opened
+  state TEXT NOT NULL, reason TEXT NOT NULL,
+  pr_number INTEGER, pr_url TEXT, merged_by TEXT NOT NULL,
+  tasks TEXT NOT NULL DEFAULT '[]', commits TEXT NOT NULL DEFAULT '[]',
+  checks_since REAL NOT NULL,
+  lease_token TEXT NOT NULL DEFAULT '', lease_expires_at REAL NOT NULL DEFAULT 0,
+  step TEXT NOT NULL DEFAULT '',
+  -- What the staging service reported.
+  artifact_sha256 TEXT NOT NULL DEFAULT '', backup TEXT NOT NULL DEFAULT '',
+  checks TEXT NOT NULL DEFAULT '[]', patches TEXT NOT NULL DEFAULT '[]', deployed_at REAL,
+  decided_by TEXT NOT NULL DEFAULT '', decided_at REAL,
+  created_at REAL NOT NULL, updated_at REAL NOT NULL,
+  UNIQUE (project_id, sha)
+);
+CREATE TABLE IF NOT EXISTS release_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  release_id INTEGER NOT NULL REFERENCES releases(id),
+  at REAL NOT NULL, actor TEXT NOT NULL,
+  from_state TEXT NOT NULL, to_state TEXT NOT NULL, sha TEXT NOT NULL, reason TEXT NOT NULL
+);
 """
 
 # Columns that databases made by an earlier version do not have yet.
@@ -138,6 +169,9 @@ ADDED_COLUMNS = (
     ("attempts", "profile", "TEXT NOT NULL DEFAULT ''"),
     ("attempts", "billing", "TEXT NOT NULL DEFAULT 'api'"),
     ("attempts", "verdict", "TEXT CHECK (verdict IN ('good', 'bad'))"),
+    ("projects", "monthly_budget_usd", "REAL"),
+    ("tasks", "files", "TEXT NOT NULL DEFAULT '[]'"),
+    ("attempts", "reserved_usd", "REAL NOT NULL DEFAULT 0"),
 )
 
 READY = (
@@ -145,10 +179,20 @@ READY = (
     " AND project_id IN (SELECT id FROM projects WHERE paused=0)"
 )
 
+# Tasks whose files no other task may change: those with commits that are not merged yet, and
+# those that make their first commit now. None of them waits for another, so none waits forever.
+HOLDS_FILES = (
+    "state NOT IN ('MERGED','CANCELLED')"
+    " AND (head_sha IS NOT NULL OR (state='RUNNING' AND next_kind<>'plan'))"
+)
+
 DRAFT_CREATED = "draft created"
 
 # Outcomes of a run that cost time or money and gave nothing to use.
 UNUSABLE = {"failed", "rejected", "over_budget"}
+
+# Sums of prices are not exact.
+CENT = 0.005
 
 Task = dict[str, Any]
 Attempt = dict[str, Any]
@@ -181,6 +225,10 @@ class LeaseLost(Exception):
 
 def task_key(task_id: int) -> str:
     return f"FZ-{task_id:03d}"
+
+
+def _may_spend(task: Task) -> float:
+    return task["budget_usd"] - task["cost_usd"]
 
 
 def scope_digest(task: Task) -> str:
@@ -333,13 +381,16 @@ class Store:
 
     # Projects
 
-    def add_project(self, project_id: str, repo: str, base_branch: str) -> None:
+    def add_project(
+        self, project_id: str, repo: str, base_branch: str, monthly_budget_usd: float | None
+    ) -> None:
         with self._tx() as db:
             db.execute(
-                "INSERT INTO projects (id, repo, base_branch) VALUES (?,?,?)"
+                "INSERT INTO projects (id, repo, base_branch, monthly_budget_usd) VALUES (?,?,?,?)"
                 " ON CONFLICT(id) DO UPDATE SET repo=excluded.repo,"
-                " base_branch=excluded.base_branch",
-                (project_id, repo, base_branch),
+                " base_branch=excluded.base_branch,"
+                " monthly_budget_usd=excluded.monthly_budget_usd",
+                (project_id, repo, base_branch, monthly_budget_usd),
             )
 
     def project(self, project_id: str) -> dict[str, Any]:
@@ -537,13 +588,10 @@ class Store:
             live = db.execute("SELECT count(*) FROM attempts WHERE outcome IS NULL").fetchone()[0]
             if live >= max_live:
                 return None
-            row = db.execute(
-                f"SELECT * FROM tasks WHERE {READY} ORDER BY updated_at, id LIMIT 1",
-                (now,),
-            ).fetchone()
-            if row is None:
+            waits_for = self._waits_for(db)
+            task = next((t for t in self._queued(db) if t["id"] not in waits_for), None)
+            if task is None:
                 return None
-            task = dict(row)
             kind = Kind(task["next_kind"])
             choice = Choice(*describe(task))
             number = (
@@ -561,7 +609,8 @@ class Store:
             )
             cursor = db.execute(
                 "INSERT INTO attempts (task_id, number, kind, role, model, lease_token,"
-                " lease_expires_at, started_at, profile, billing) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                " lease_expires_at, started_at, profile, billing, reserved_usd)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     task["id"],
                     number,
@@ -573,6 +622,7 @@ class Store:
                     now,
                     choice.profile,
                     choice.billing,
+                    _may_spend(task),
                 ),
             )
             attempt = db.execute(
@@ -652,7 +702,100 @@ class Store:
 
     def ready(self) -> list[Task]:
         """Tasks that could start now if a worker were free."""
-        return self._all(f"SELECT * FROM tasks WHERE {READY} ORDER BY updated_at, id", self.clock())
+        with self._tx() as db:
+            waits_for = self._waits_for(db)
+            return [task for task in self._queued(db) if task["id"] not in waits_for]
+
+    # What a queued task waits for, apart from a worker
+
+    def _queued(self, db: sqlite3.Connection) -> list[Task]:
+        rows = db.execute(
+            f"SELECT * FROM tasks WHERE {READY} ORDER BY updated_at, id", (self.clock(),)
+        )
+        return [dict(row) for row in rows]
+
+    def waits_for(self) -> dict[int, str]:
+        """Why each queued task that cannot start has to wait, in words."""
+        with self._tx() as db:
+            return self._waits_for(db)
+
+    def _waits_for(self, db: sqlite3.Connection) -> dict[int, str]:
+        found: dict[int, str] = {}
+        for task in self._queued(db):
+            # Planning changes nothing, and a task with commits already holds its files.
+            if task["next_kind"] != Kind.PLAN and task["head_sha"] is None:
+                taken = self._taken(db, task["id"], json.loads(task["files"]))
+                if taken:
+                    keys = ", ".join(sorted({key for _, key in taken}))
+                    paths = ", ".join(sorted({path for path, _ in taken})[:3])
+                    found[task["id"]] = f"{keys} to be merged, because it also changes {paths}"
+                    continue
+            month = self._month(db, task["project_id"])
+            if month["budget_usd"] is None or _may_spend(task) <= 0:
+                continue
+            left = month["budget_usd"] - month["spent_usd"]
+            if _may_spend(task) > left + CENT:
+                found[task["id"]] = (
+                    f"next month or a higher budget, because the project has ${max(0, left):.2f}"
+                    f" left this month and this task may spend ${_may_spend(task):.2f}"
+                )
+            elif _may_spend(task) > left - month["reserved_usd"] + CENT:
+                found[task["id"]] = (
+                    "running agents to finish, because they may use the rest of this month's budget"
+                )
+        return found
+
+    def _taken(
+        self, db: sqlite3.Connection, task_id: int, files: list[str]
+    ) -> list[tuple[str, str]]:
+        """Which of the files another unmerged task changes, and that task's key."""
+        holders = db.execute(f"SELECT * FROM tasks WHERE id<>? AND {HOLDS_FILES}", (task_id,))
+        return [
+            (path, task_key(holder["id"]))
+            for holder in holders.fetchall()
+            for path in files
+            if any(overlap(path, held) for held in json.loads(holder["files"]))
+        ]
+
+    def claim_files(self, attempt: Attempt, files: list[str]) -> list[tuple[str, str]]:
+        """Hold the files a commit changes. If another task has one, hold none and return those."""
+        with self._tx() as db:
+            self._held(db, attempt)
+            taken = self._taken(db, attempt["task_id"], files)
+            if not taken:
+                held = json.loads(self._task(db, attempt["task_id"])["files"])
+                held += [f for f in files if f not in held]
+                self._update(db, attempt["task_id"], files=json.dumps(held))
+            return taken
+
+    def _month(self, db: sqlite3.Connection, project_id: str) -> dict[str, Any]:
+        now = datetime.fromtimestamp(self.clock())
+        start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
+        row = db.execute(
+            "SELECT p.monthly_budget_usd AS budget_usd,"
+            " coalesce(sum(CASE WHEN a.started_at>=? THEN a.cost_usd END), 0) AS spent_usd,"
+            " coalesce(sum(CASE WHEN a.outcome IS NULL THEN a.reserved_usd END), 0) AS reserved_usd"
+            " FROM projects p LEFT JOIN tasks t ON t.project_id=p.id"
+            " LEFT JOIN attempts a ON a.task_id=t.id WHERE p.id=?",
+            (start, project_id),
+        ).fetchone()
+        return dict(row)
+
+    def month(self, project_id: str) -> dict[str, Any]:
+        """The project's budget this month, by this machine's clock, and what is spent of it."""
+        with self._tx() as db:
+            return self._month(db, project_id)
+
+    def over_budget(self) -> list[int]:
+        """Queued tasks that this month's budget does not cover, even with no agent running."""
+        with self._tx() as db:
+            found = []
+            for task in self._queued(db):
+                month = self._month(db, task["project_id"])
+                budget = month["budget_usd"]
+                if budget is not None and 0 < _may_spend(task) > budget - month["spent_usd"] + CENT:
+                    found.append(task["id"])
+            return found
 
     def live_attempts(self) -> list[Attempt]:
         return self._all("SELECT * FROM attempts WHERE outcome IS NULL ORDER BY id")
@@ -805,6 +948,7 @@ class Store:
         """Changes whenever something that a reader of the project sees has changed."""
         row = self._all(
             "SELECT (SELECT max(id) FROM audit) AS audit, (SELECT max(id) FROM alerts) AS alert,"
+            " (SELECT max(id) FROM release_events) AS release,"
             " (SELECT max(id) FROM attempts) AS attempt, (SELECT sum(cost_usd) FROM tasks) AS cost,"
             " paused, halted FROM projects WHERE id=?",
             project_id,

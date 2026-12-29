@@ -65,7 +65,10 @@ def test_lead_question_stops_the_task_until_a_person_answers(factory: Factory) -
 def test_lead_has_no_tool_that_writes_and_its_edits_are_dropped(factory: Factory) -> None:
     factory.submit(RED)
     factory.runner.lead_steps = [
-        answer({"decision": "ready", "message": "go"}, write("app.py", "lead was here\n"))
+        answer(
+            {"decision": "ready", "message": "go", "files": ["a.py"]},
+            write("app.py", "lead was here\n"),
+        )
     ]
     task = factory.tick()
     assert factory.runner.lead_specs[0].tools == LEAD_TOOLS == ("read", "grep", "glob")
@@ -316,13 +319,13 @@ def test_broken_setup_after_qa_is_not_a_defect(factory: Factory) -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        '{"decision": "ready", "message": "go"}',
-        'Here it is:\n```json\n{"decision": "ready", "message": "go"}\n```\n',
-        'I looked.\n\n{"decision": "ready", "message": "go"}',
+        '{"decision": "ready", "message": "go", "files": ["a.py"]}',
+        'Here it is:\n```json\n{"decision": "ready", "message": "go", "files": ["a.py"]}\n```\n',
+        'I looked.\n\n{"decision": "ready", "message": "go", "files": ["a.py"]}',
     ],
 )
 def test_answers_are_found_in_a_message(text: str) -> None:
-    assert parse(Plan, text) == Plan(decision="ready", message="go")
+    assert parse(Plan, text) == Plan(decision="ready", message="go", files=["a.py"])
 
 
 @pytest.mark.parametrize(
