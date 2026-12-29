@@ -12,7 +12,7 @@ import httpx
 
 from adapters.gitea import GiteaClient
 from controller.config import secret
-from controller.service import claim, configuring
+from controller.service import claim, configuring, keep_private
 from controller.workspace import GitError, Workspace
 from staging.config import StagingConfig, load
 from staging.deploy import Begin, Deployment, Failed, Result
@@ -51,6 +51,7 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    keep_private()  # the site runs merged code as the same user
 
     with configuring():
         config: StagingConfig = load(args.config)

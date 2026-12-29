@@ -191,11 +191,18 @@ class GiteaClient:
                 and not review["dismissed"]
                 and review["user"]
             ):
-                comments = self._get(f"/pulls/{number}/reviews/{review['id']}/comments") or []
+                login = review["user"]["login"]
+                # Gitea also puts other people's replies here. They are not the reviewer's word.
+                comments = [
+                    comment
+                    for comment in self._get(f"/pulls/{number}/reviews/{review['id']}/comments")
+                    or []
+                    if (comment.get("user") or {}).get("login") == login
+                ]
                 found.append(
                     {
                         "id": review["id"],
-                        "login": review["user"]["login"],
+                        "login": login,
                         "commit_id": review["commit_id"],
                         "body": review["body"],
                         "comments": [f"{c['path']}: {c['body']}" for c in comments],

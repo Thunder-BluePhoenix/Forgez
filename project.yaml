@@ -21,7 +21,7 @@ test_checks:
 # Fails when the test environment broke. No repair is started then.
 infra_checks: ["Bench verification / bench-environment (pull_request)"]
 
-test_paths: ["**/test_*.py", "browser_tests/**", "migration_tests/**"]
+test_paths: ["**/test_*.py", "**/test_records.*", "browser_tests/**", "migration_tests/**"]
 protected_paths: ["pyproject.toml", "setup.cfg"]
 
 limits:
@@ -79,6 +79,7 @@ omp:
   sandbox:
     mode: bubblewrap               # Linux; needs the bubblewrap package
     read_only: []                  # where OMP and Bun live, if outside /usr
+    hosts: []                      # what agents may reach besides their model, for example pypi.org
 
 # Who may use the API, Discord and the dashboard. The short form has full access. For less, write
 # name: {token_env: FORGEZ_TOKEN_NAME, access: read} or access: work. See dashboard/README.md.

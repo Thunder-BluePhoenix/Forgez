@@ -130,9 +130,9 @@ pip install -e '.[dev]'
 1. Edit `project.yaml`. Copy the names in `required_checks` from the status list on a commit. List the
    ones that run tests in `test_checks` too: at least one must fail on the commit that adds the tests.
 2. Set the variables named in `.env.example`. Use long random values for the webhook secret and the
-   operator token.
+   operator tokens, each a different one. The controller does not start with fewer than 16 characters.
 3. In Gitea, give the bot write access to the pilot repository only. Protect `main`: no direct
-   pushes, at least one approval, and your CI checks plus `ForgeZ / QA` as required checks. Do not add
+   pushes, at least one approval that only the reviewers can give, and your CI checks plus `ForgeZ / QA` as required checks. Do not add
    `ForgeZ / QA` to `required_checks` in `project.yaml`.
 4. Add a Gitea webhook to `https://<controller>/webhooks/gitea` with the same secret, content type
    `application/json`, and the events for pull requests, pull request sync, reviews and workflow
@@ -238,10 +238,22 @@ for each role.
 ### Sandbox
 
 Agents run under `bubblewrap`. They see the system's programs, their checkout and any paths in
-`sandbox.read_only`; they do not see the controller's files or secrets. They do have network access,
-and they can read the model credential they run with. With a subscription that is the login itself, not
-only a key you can cap and revoke. On macOS there is no `bubblewrap`: set
-`mode: none` and `i_accept_no_isolation: true` only for trusted, disposable work.
+`sandbox.read_only`; they do not see the controller's files or secrets.
+
+- **Network.** The sandbox has none of its own. An agent reaches its model's provider and what you list
+  in `sandbox.hosts`, and nothing else: no website, no service on this machine or your network. A local
+  model in `models.yml` works, because only its address is passed on. List a host such as `pypi.org`
+  only if agents need it, because an agent can also send what it reads there. The controller's log names
+  each host it refused; OMP asks for some model catalogues that it does not need.
+- **Credentials.** An agent can read the credential of the model it runs with. With an API key that is
+  the key, so set a spending limit for it at the provider. With a subscription it is a token that
+  ends by itself; the login stays outside. OMP renews it there before a run.
+- **Commits.** A commit that has one of ForgeZ's secrets in it, or the credential of the run, is not
+  pushed. Only a plain copy is found, not one that is encoded or split. Files that agents read
+  as instructions, such as `AGENTS.md` and `.agents/`, cannot be changed by an agent.
+
+On macOS there is no `bubblewrap`: set `mode: none` and `i_accept_no_isolation: true` only for trusted,
+disposable work. None of the network limits apply then.
 
 ## Project knowledge
 

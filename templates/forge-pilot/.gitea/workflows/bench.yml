@@ -4,6 +4,9 @@ on:
   push:
     branches: [main] # the merged commit, which may differ from every tested branch
 
+permissions:
+  contents: read
+
 env:
   # The same jobs test a pull request and, after the merge, the result on main.
   TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}

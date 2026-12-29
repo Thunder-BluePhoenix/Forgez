@@ -210,7 +210,7 @@ def as_user(user: str, home: Path, *command: str | Path, **env: str) -> list[str
 
 def sandbox_works() -> bool:
     """Start the agents' sandbox the way the controller's service would."""
-    bwrap = "bwrap --unshare-all --share-net --ro-bind / / --proc /proc --dev /dev true"
+    bwrap = "bwrap --unshare-all --ro-bind / / --proc /proc --dev /dev true"
     limits = ["NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes"]
     options = [part for limit in limits for part in ("-p", limit)]
     service = ["systemd-run", "--quiet", "--pipe", "--wait", "--uid=forgez", *options]

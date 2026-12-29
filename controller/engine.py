@@ -12,7 +12,7 @@ import logging
 import shutil
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Executor
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -31,6 +31,7 @@ from controller.monitor import Monitor
 from controller.prompts import build_prompt
 from controller.releases import Releases
 from controller.routing import Router
+from controller.screen import known_secrets
 from controller.service import notify, take_slot
 from controller.states import Kind, Phase, State
 from controller.store import Attempt, Choice, Conflict, Handoff, LeaseLost, Store, Task, task_key
@@ -44,6 +45,9 @@ HOLD_SECONDS = 30
 TIDY_SECONDS = 3600
 # How long OMP may retry a failing provider when another model could do the work.
 PROVIDER_PATIENCE_SECONDS = 180
+MAX_COMMIT_BYTES = 20_000_000
+# A shorter value could be an ordinary word of the code.
+SHORTEST_IN_COMMIT = 12
 AWAITING_CI = {State.RED_PENDING, State.CI_PENDING}
 LEAD_TOOLS = ("read", "grep", "glob")
 VERBS = {Kind.WRITE_TESTS: "add failing tests", Kind.QA: "add QA tests"}
@@ -329,9 +333,9 @@ class Engine:
         elif kind is Kind.TRIAGE:
             self._ruled(task, attempt, result.text)
         elif kind is Kind.QA:
-            self._checked(task, attempt, parent, workdir, result.text)
+            self._checked(task, attempt, parent, workdir, result)
         else:
-            self._publish(task, attempt, parent, workdir)
+            self._publish(task, attempt, parent, workdir, result)
 
     def _look_up(self, task: Task, role: str, commit: str, shelf: Path) -> str:
         """Put what the project knows at this commit next to the checkout.
@@ -447,7 +451,9 @@ class Engine:
                 **done,
             )
 
-    def _checked(self, task: Task, attempt: Attempt, parent: str, workdir: Path, text: str) -> None:
+    def _checked(
+        self, task: Task, attempt: Attempt, parent: str, workdir: Path, result: RunResult
+    ) -> None:
         """Keep QA's report, and push its tests so that CI can judge them."""
         tests = self.config.test_paths
         tree = self.workspace.snapshot(workdir, parent)
@@ -468,9 +474,10 @@ class Engine:
                 max_files=self.limits.max_changed_files,
             )
         try:
-            report = reports.parse_report(text, len(json.loads(task["acceptance"])))
+            report = reports.parse_report(result.text, len(json.loads(task["acceptance"])))
         except ValueError as error:
             found.append(str(error))
+        found = found or self._unfit(tree, changes, result.secrets)
         if found:
             self._try_again(task, attempt, "rejected", "\n".join(found[:20]))
             return
@@ -480,7 +487,9 @@ class Engine:
         else:
             self._published(task, attempt, parent)
 
-    def _publish(self, task: Task, attempt: Attempt, parent: str, workdir: Path) -> None:
+    def _publish(
+        self, task: Task, attempt: Attempt, parent: str, workdir: Path, result: RunResult
+    ) -> None:
         writing_tests = attempt["kind"] == Kind.WRITE_TESTS
         tree = self.workspace.snapshot(workdir, parent)
         changes = self.workspace.changes(parent, tree)
@@ -498,10 +507,34 @@ class Engine:
                 task["locked_sha"], tests
             ):
                 found = ["test files differ from the last test commit"]
+        found = found or self._unfit(tree, changes, result.secrets)
         if found:
             self._try_again(task, attempt, "rejected", "\n".join(found[:20]))
             return
         self._push(task, attempt, parent, tree, changes)
+
+    def _unfit(self, tree: str, changes: list[policy.Change], secrets: Iterable[str]) -> list[str]:
+        """Reasons in the files themselves not to publish them.
+
+        Only a plain copy of a secret is found. An agent that wants to hide one can.
+        """
+        sizes = self.workspace.sizes(tree)
+        files = {change.path: sizes[change.path] for change in changes if change.path in sizes}
+        if sum(size for _, size in files.values()) > MAX_COMMIT_BYTES:
+            return [f"the changed files have more than {MAX_COMMIT_BYTES // 1_000_000} MB"]
+        held = {
+            value
+            for value in (*known_secrets(self.config), *secrets)
+            if len(value) >= SHORTEST_IN_COMMIT
+        }
+        found = []
+        contents = self.workspace.contents([blob for blob, _ in files.values()])
+        for path, content in zip(files, contents, strict=True):
+            if any(value in path or value.encode() in content for value in held):
+                # The path may be the secret, so it is not repeated then.
+                shown = "a file name" if any(value in path for value in held) else path
+                found.append(f"{shown}: holds a credential of ForgeZ or of this run")
+        return found
 
     def _push(
         self,

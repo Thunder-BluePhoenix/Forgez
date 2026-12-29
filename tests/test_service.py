@@ -15,7 +15,11 @@ import yaml
 from controller.service import EXIT_CONFIG
 
 ROOT = Path(__file__).parent.parent
-SECRETS = {"GITEA_BOT_TOKEN": "a", "GITEA_WEBHOOK_SECRET": "b", "FORGEZ_TOKEN_RAHUL": "c"}
+SECRETS = {
+    "GITEA_BOT_TOKEN": "a",
+    "GITEA_WEBHOOK_SECRET": "b" * 16,
+    "FORGEZ_TOKEN_RAHUL": "c" * 16,
+}
 
 
 class Service:
@@ -95,3 +99,11 @@ def test_a_wrong_setup_is_explained_and_not_retried(service: Service) -> None:
     process = service.start()
     assert "not set up correctly" in process.communicate(timeout=20)[1]
     assert process.returncode == EXIT_CONFIG
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.getuid() == 0, reason="root can read everything")
+def test_other_programs_of_the_same_user_cannot_read_the_secrets(service: Service) -> None:
+    process = service.start()
+    service.wait_for("READY=1")
+    with pytest.raises(PermissionError):
+        Path(f"/proc/{process.pid}/environ").read_bytes()

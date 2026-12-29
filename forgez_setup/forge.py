@@ -229,6 +229,8 @@ def protect(api: Api, config: Config, webhook_secret: str) -> None:
             rule_name=config.base_branch,
             enable_push=False,
             required_approvals=1,
+            enable_approvals_whitelist=True,
+            approvals_whitelist_username=config.gitea.reviewers,
             dismiss_stale_approvals=True,
             block_on_rejected_reviews=True,
             enable_merge_whitelist=True,

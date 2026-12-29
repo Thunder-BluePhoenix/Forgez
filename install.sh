@@ -54,7 +54,11 @@ linux() {
 	git -C "$home" checkout -q --detach FETCH_HEAD || fail "you changed files in $home, see above"
 
 	[ -x "$home/.venv/bin/python" ] || python3 -m venv "$home/.venv"
-	"$home/.venv/bin/pip" install -q --disable-pip-version-check "${home}[discord]" </dev/null
+	# Only the packages in the lock file, and only with the checksums in it.
+	"$home/.venv/bin/pip" install -q --disable-pip-version-check --require-hashes \
+		-r "$home/requirements.lock" </dev/null || fail "could not install the Python packages"
+	"$home/.venv/bin/pip" install -q --disable-pip-version-check --no-deps --no-build-isolation \
+		"$home" </dev/null || fail "could not install ForgeZ's own package"
 	ln -sf "$home/.venv/bin/forgez" /usr/local/bin/forgez
 
 	if [ ! -t 0 ] && has_terminal; then

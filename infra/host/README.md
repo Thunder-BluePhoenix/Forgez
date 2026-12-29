@@ -73,7 +73,8 @@ ForgeZ also needs Git and `bubblewrap`. Run these as root, from a clone of this 
    install -d /etc/forgez
    git clone . /opt/forgez
    python3 -m venv /opt/forgez/.venv
-   /opt/forgez/.venv/bin/pip install '/opt/forgez[discord]'
+   /opt/forgez/.venv/bin/pip install --require-hashes -r /opt/forgez/requirements.lock
+   /opt/forgez/.venv/bin/pip install --no-deps --no-build-isolation /opt/forgez
    ```
 
 2. Copy `project.yaml` to `/etc/forgez/`. In it, set `data_dir: /var/lib/forgez/data` and uncomment

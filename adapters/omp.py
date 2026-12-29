@@ -6,19 +6,33 @@ not evidence that the code is right; only CI on the pushed commit is.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import IO, Any, Protocol
 
+from adapters import relay
+from adapters.egress import (
+    PROVIDER_HOSTS,
+    PROXY_PORT,
+    Address,
+    Egress,
+    EgressError,
+    custom_provider,
+    parse_host,
+)
 from controller.config import ModelProfile, Omp
 
 MAX_OUTPUT_BYTES = 100_000_000
@@ -30,6 +44,12 @@ EXIT_COST_CAP = 3
 # model cannot be used now: a refused key, a spent quota, an outage.
 REQUEST_FAULTS = {400, 413, 422}
 EXTRA_CA = "NODE_EXTRA_CA_CERTS"
+# For a login made with "omp login": the variable in which OMP takes its short-lived token alone.
+LOGIN_TOKENS = {"openai-codex": "OPENAI_CODEX_OAUTH_TOKEN"}
+LOGIN_SECONDS = 60
+SPARE_SECONDS = 300
+RELAY = "/run/forgez/relay.py"
+SOCKETS = "/run/forgez/net"
 ETC_FILES = (
     "/etc/alternatives",
     "/etc/ca-certificates",
@@ -73,6 +93,8 @@ class RunResult:
     cost_usd: float = 0.0
     usage: dict[str, Any] = field(default_factory=dict)
     text: str = ""  # the agent's whole last message
+    # The credentials that the agent could read. They must not be in anything it hands over.
+    secrets: tuple[str, ...] = field(default=(), repr=False)
 
 
 class AgentRunner(Protocol):
@@ -148,11 +170,27 @@ class _Transcript:
         self.provider_error = self.error or "the provider gave no reason"
 
 
+class NotReady(Exception):
+    """This model cannot be used now. The text is for a person."""
+
+
+@dataclass
+class _Setup:
+    """What one run gets for its model."""
+
+    env: dict[str, str]
+    secrets: list[str]
+    hosts: set[Address]
+    ports: dict[int, Address]
+
+
 class OmpRunner:
     def __init__(self, config: Omp) -> None:
         self.config = config
+        self._login_lock = threading.Lock()
 
-    def command(self, spec: RunSpec) -> list[str]:
+    def command(self, spec: RunSpec, sockets: Path | None = None) -> list[str]:
+        """``sockets`` is the directory of the run's ``Egress``."""
         omp = [
             *self.config.command,
             "--mode",
@@ -163,6 +201,7 @@ class OmpRunner:
             "--no-title",
             "--no-extensions",
             "--no-skills",
+            "--no-rules",
             # With --no-tools, only the built-in tools named in --tools exist.
             "--no-tools",
             "--tools",
@@ -181,8 +220,7 @@ class OmpRunner:
             return omp
         wrap = [
             "bwrap",
-            "--unshare-all",
-            "--share-net",
+            "--unshare-all",  # also the network; the relay below is the way out
             "--die-with-parent",
             "--new-session",
             "--proc",
@@ -205,8 +243,11 @@ class OmpRunner:
         for path in (*ETC_FILES, *extra_ca, *map(str, self.config.sandbox.read_only)):
             wrap += ["--ro-bind-try", path, path]
         wrap += ["--bind", str(self._home(spec)), str(self._home(spec))]
-        if spec.profile.agent_dir:
-            wrap += ["--bind", str(spec.profile.agent_dir), str(spec.profile.agent_dir)]
+        if not Path(sys.base_prefix).is_relative_to("/usr"):
+            wrap += ["--ro-bind", sys.base_prefix, sys.base_prefix]
+        wrap += ["--ro-bind", relay.__file__, RELAY]
+        if sockets:
+            wrap += ["--ro-bind", str(sockets), SOCKETS]
         for extra in spec.read_only:
             wrap += ["--ro-bind", str(extra), str(extra)]
         return [
@@ -217,6 +258,7 @@ class OmpRunner:
             "--chdir",
             str(spec.workdir),
             "--",
+            *(os.path.realpath(sys.executable), "-I", RELAY, SOCKETS),
             *omp,
         ]
 
@@ -224,42 +266,136 @@ class OmpRunner:
     def _home(spec: RunSpec) -> Path:
         return spec.run_dir / "home"
 
+    def _agent_dir(self, spec: RunSpec) -> Path:
+        return self._home(spec) / "agent"
+
     def environment(self, spec: RunSpec) -> dict[str, str]:
         """An allowlist. Controller and Gitea secrets must never be added here."""
-        home = self._home(spec)
         env = {
             "PATH": os.environ.get("PATH", os.defpath),
-            "HOME": str(home),
+            "HOME": str(self._home(spec)),
             "LANG": "C.UTF-8",
-            "PI_CODING_AGENT_DIR": str(spec.profile.agent_dir or home / "agent"),
+            "PI_CODING_AGENT_DIR": str(self._agent_dir(spec)),
             # The desktop keyring is out of reach in the sandbox, so a login sealed
             # with it could not be opened there.
             "OMP_AUTH_ENCRYPT": "false",
         }
-        for name in (
-            "HTTPS_PROXY",
-            "NO_PROXY",
-            EXTRA_CA,
-            *spec.profile.credential_env,
-        ):
-            if name in os.environ:
-                env[name] = os.environ[name]
-        return env
+        names = [EXTRA_CA, *spec.profile.credential_env]
+        if self.config.sandbox.mode == "none":
+            names += ["HTTPS_PROXY", "NO_PROXY"]
+        else:
+            # Not this machine's proxy settings, which may hold a password.
+            env["HTTPS_PROXY"] = env["https_proxy"] = f"http://127.0.0.1:{PROXY_PORT}"
+            env["NO_PROXY"] = env["no_proxy"] = "localhost,127.0.0.1,::1"
+        return env | {name: os.environ[name] for name in names if name in os.environ}
+
+    def _set_up(self, spec: RunSpec) -> _Setup:
+        """Give the run what its model needs, and never the login directory itself.
+
+        An agent that could write there could change what every later agent is told, in any role,
+        and one that could read it could keep the login.
+        """
+        profile = spec.profile
+        env = self.environment(spec)
+        missing = [name for name in profile.credential_env if not env.get(name)]
+        if missing:
+            raise NotReady(f"credential not set: {', '.join(missing)}")
+        inner = self._agent_dir(spec)
+        inner.mkdir(parents=True, exist_ok=True)
+        provider = profile.model.partition("/")[0]
+        made = _Setup(env, [env[name] for name in profile.credential_env], set(), {})
+        sandboxed = self.config.sandbox.mode != "none"
+        custom = None
+        if profile.agent_dir:
+            if not profile.agent_dir.is_dir():
+                raise NotReady(f"no OMP login: {profile.agent_dir} does not exist")
+            models = profile.agent_dir / "models.yml"
+            custom = (
+                custom_provider(models.read_text(), provider, sandboxed)
+                if models.exists()
+                else None
+            )
+            if custom:
+                text, made.hosts, made.ports = custom
+                (inner / "models.yml").write_text(text)
+                made.secrets += _keys(text)
+            elif provider in LOGIN_TOKENS:
+                token = self._login(profile.agent_dir, provider, spec.max_seconds)
+                env[LOGIN_TOKENS[provider]] = token
+                made.secrets.append(token)
+            else:
+                raise NotReady(f"{profile.agent_dir}/models.yml does not define {provider}")
+        if sandboxed:
+            made.hosts |= {parse_host(entry) for entry in self.config.sandbox.hosts}
+            if not custom:
+                known = PROVIDER_HOSTS.get(provider, ())
+                made.hosts |= {parse_host(host) for host in known}
+                if not made.hosts:
+                    raise NotReady(f"add the host of {provider} to omp.sandbox.hosts")
+        return made
+
+    def _login(self, agent_dir: Path, provider: str, seconds: int) -> str:
+        """A token from the login that outlives the run. OMP renews it here, outside the sandbox."""
+        with self._login_lock:
+            token = self._token(agent_dir, provider)
+            ends = _expiry(token)
+            if ends is not None and ends < time.time() + seconds + SPARE_SECONDS:
+                try:
+                    token = self._token(agent_dir, provider, "--force-refresh")
+                except NotReady:
+                    if ends < time.time() + SPARE_SECONDS:
+                        raise
+        return token
+
+    def _token(self, agent_dir: Path, provider: str, *options: str) -> str:
+        env = {
+            "PATH": os.environ.get("PATH", os.defpath),
+            "HOME": str(agent_dir),
+            "LANG": "C.UTF-8",
+            "PI_CODING_AGENT_DIR": str(agent_dir),
+            "OMP_AUTH_ENCRYPT": "false",
+        }
+        env |= {k: os.environ[k] for k in ("HTTPS_PROXY", "NO_PROXY", EXTRA_CA) if k in os.environ}
+        try:
+            done = subprocess.run(
+                [*self.config.command, "token", provider, *options],
+                cwd=agent_dir,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=LOGIN_SECONDS,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise NotReady(f"the OMP login cannot be read: {error}") from None
+        token = done.stdout.strip()
+        # The output is not repeated, because it may hold part of a token.
+        if done.returncode or not token or len(token.split()) != 1:
+            raise NotReady(f"no OMP login for {provider} in {agent_dir}; log in again")
+        return token
 
     def run(self, spec: RunSpec, still_wanted: Callable[[], bool]) -> RunResult:
         home = self._home(spec)
         home.mkdir(parents=True, exist_ok=True)
-        env = self.environment(spec)
-        missing = [name for name in spec.profile.credential_env if not env.get(name)]
-        if missing:
-            return RunResult(Status.UNAVAILABLE, f"credential not set: {', '.join(missing)}")
-        agent_dir = spec.profile.agent_dir
-        if agent_dir and not agent_dir.is_dir():
-            return RunResult(Status.UNAVAILABLE, f"no OMP login: {agent_dir} does not exist")
-        hidden = [env[name] for name in spec.profile.credential_env]
+        try:
+            made = self._set_up(spec)
+            sandboxed = self.config.sandbox.mode != "none"
+            with Egress(made.hosts, made.ports) if sandboxed else nullcontext() as net:
+                result = self._run(spec, still_wanted, made, net.folder if net else None)
+        except (NotReady, EgressError) as error:
+            return RunResult(Status.UNAVAILABLE, str(error))
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
+        result.secrets = tuple(made.secrets)
+        return result
+
+    def _run(
+        self, spec: RunSpec, still_wanted: Callable[[], bool], made: _Setup, sockets: Path | None
+    ) -> RunResult:
+        env, hidden = made.env, made.secrets
         try:
             process = subprocess.Popen(
-                self.command(spec),
+                self.command(spec, sockets),
                 cwd=spec.workdir,
                 env=env,
                 text=True,
@@ -304,7 +440,6 @@ class OmpRunner:
         _kill(process)
         for reader in readers:
             reader.join()
-        shutil.rmtree(home, ignore_errors=True)
         return self._result(process.returncode, transcript, stopped, spec)
 
     @staticmethod
@@ -410,6 +545,22 @@ def activity(run_dir: Path) -> list[dict[str, Any]] | None:
         elif name == "tool_execution_end" and key in calls:
             calls[key]["state"] = "failed" if event.get("isError") else "done"
     return list(calls.values())[-ACTIVITY_CALLS:]
+
+
+def _keys(models: str) -> list[str]:
+    """The keys written in a models.yml itself. It can also name a variable or a command."""
+    found = re.findall(r"^\s*apiKey:\s*(\S+)\s*$", models, re.MULTILINE)
+    return [key for key in found if len(key) >= 16 and not re.fullmatch(r"[A-Z0-9_]+|!.*", key)]
+
+
+def _expiry(token: str) -> float | None:
+    """When a signed web token ends, or None if it does not say."""
+    try:
+        body = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        return float(claims["exp"])
+    except (IndexError, KeyError, TypeError, ValueError):
+        return None
 
 
 def _copy(

@@ -53,7 +53,9 @@ code that was just merged runs there.
 
    ```sh
    git clone https://github.com/Thunder-BluePhoenix/Forgez /opt/forgez
-   python3 -m venv /opt/forgez/.venv && /opt/forgez/.venv/bin/pip install /opt/forgez
+   python3 -m venv /opt/forgez/.venv
+   /opt/forgez/.venv/bin/pip install --require-hashes -r /opt/forgez/requirements.lock
+   /opt/forgez/.venv/bin/pip install --no-deps --no-build-isolation /opt/forgez
    install -d /etc/forgez && cp /opt/forgez/infra/staging/staging.yaml /etc/forgez/
    cp /opt/forgez/infra/staging/forgez-staging.service /etc/systemd/system/
    install -m 600 /dev/null /etc/forgez/staging.env

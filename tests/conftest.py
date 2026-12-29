@@ -87,6 +87,9 @@ class FakeGitea:
         self.pulls: list[dict[str, Any]] = []
         self.checks: dict[str, dict[str, tuple[str, str]]] = {}
         self.reviews: list[dict[str, Any]] = []
+        self.review_comments: list[dict[str, Any]] = [
+            {"path": "app.py", "body": "rename this", "user": {"login": "rahul"}}
+        ]
         self.verdicts: list[tuple[str, dict[str, Any]]] = []
         self.review_requests: list[list[str]] = []
         self.down = False
@@ -201,7 +204,7 @@ class FakeGitea:
         if re.fullmatch(r"/pulls/\d+/reviews", path):
             return httpx.Response(200, json=self.reviews if first else [])
         if re.fullmatch(r"/pulls/\d+/reviews/\d+/comments", path):
-            return httpx.Response(200, json=[{"path": "app.py", "body": "rename this"}])
+            return httpx.Response(200, json=self.review_comments)
         if match := re.fullmatch(r"/commits/(\w+)/status", path):
             statuses = [
                 {
