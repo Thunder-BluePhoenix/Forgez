@@ -25,6 +25,7 @@ class FakeController:
         self.gitea_down = False
         self.down = False
         self.calls: list[str] = []
+        self.addresses: set[str] = set()
 
     def task(self, title: str = "Trim names", **values: Any) -> dict[str, Any]:
         number = max(self.tasks, default=0) + 1
@@ -143,6 +144,7 @@ class FakeController:
 
     def __call__(self, client: Any, method: str, path: str, **options: Any) -> Any:
         self.calls.append(f"{method} {path}")
+        self.addresses.add(client.url)
         if self.down:
             raise ControllerError("no answer from the test")
         token = client._headers["Authorization"].removeprefix("Bearer ")

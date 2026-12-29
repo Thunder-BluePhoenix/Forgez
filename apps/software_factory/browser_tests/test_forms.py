@@ -21,7 +21,6 @@ def make_requirement(desk: Page, project: str) -> str:
         doctype="Factory Project",
         project_id=project,
         following=0,
-        controller_url="https://forgez.example.com",
         reader_token="none",
     )
     return insert(

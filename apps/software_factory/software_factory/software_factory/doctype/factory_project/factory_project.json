@@ -2,7 +2,7 @@
  "actions": [],
  "allow_rename": 0,
  "autoname": "field:project_id",
- "creation": "2026-12-29 12:00:00.000000",
+ "creation": "2026-12-29 21:00:00.000000",
  "doctype": "DocType",
  "engine": "InnoDB",
  "field_order": [
@@ -133,9 +133,9 @@
    "fieldname": "controller_url",
    "fieldtype": "Data",
    "label": "Controller address",
-   "reqd": 1,
+   "read_only": 1,
    "length": 255,
-   "description": "The site's server must reach it. Use https unless both run on one machine."
+   "description": "From <code>forgez_controllers</code> in the site's configuration. Only the server's administrator can change it."
   },
   {
    "fieldname": "c2",
@@ -180,7 +180,7 @@
    "link_fieldname": "project"
   }
  ],
- "modified": "2026-12-29 12:00:00.000000",
+ "modified": "2026-12-29 21:00:00.000000",
  "modified_by": "Administrator",
  "module": "Software Factory",
  "name": "Factory Project",

@@ -4,7 +4,8 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 
-from software_factory.client import Controller, ControllerError, check_url
+from software_factory.access import connect, signed_in
+from software_factory.client import ControllerError
 from software_factory.sync import enqueue
 
 # Only a sync writes these.
@@ -25,10 +26,8 @@ class FactoryProject(Document):
         old = None if self.is_new() else frappe.db.get_value(self.doctype, self.name, "*")
         for field in REPORTED:
             self.set(field, old[field] if old else None)
-        try:
-            self.controller_url = check_url(self.controller_url)
-        except ValueError as error:
-            frappe.throw(_("Controller address: {0}").format(error))
+        # Only to show it. A connection always takes the address from the configuration.
+        self.controller_url = ""
         if self.following:
             self._check_connection()
 
@@ -37,7 +36,9 @@ class FactoryProject(Document):
         if self.is_dummy_password(token):
             token = self.get_password("reader_token")
         try:
-            me = Controller(self.controller_url, token).get("/me")
+            controller = connect(self.project_id, token)
+            self.controller_url = controller.url
+            me = controller.get("/me")
         except ControllerError as error:
             message = frappe.utils.escape_html(str(error))
             frappe.throw(_("ForgeZ: {0}").format(message), title=_("Not connected"))
@@ -52,6 +53,4 @@ class FactoryProject(Document):
             enqueue(self.name)
 
     def onload(self) -> None:
-        from software_factory.access import signed_in
-
         self.set_onload("signed_in", signed_in(self.name))

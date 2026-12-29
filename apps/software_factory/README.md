@@ -20,7 +20,8 @@ ForgeZ keeps working when this site is down, and nothing here can disagree with 
 
 | Record | Owner |
 | --- | --- |
-| Factory Project: address, customer, notes | This site |
+| Factory Project: customer, notes | This site |
+| Address of each controller | The site's configuration, on its server |
 | Factory Requirement | This site |
 | Factory Work Order, Agent Run, Approval, Audit Event | The controller |
 | Factory CI Result | Gitea, through the controller |
@@ -59,9 +60,17 @@ running. ERPNext may be on the same site.
      frappe: {token_env: FORGEZ_TOKEN_FRAPPE, access: read}
    ```
 
-3. On the site, add a **Factory Project** with the project's name, the controller's address and that
-   token. Saving it checks the connection.
-4. Give people a role: **Factory Viewer** reads, **Factory User** also writes requirements, and
+3. On the site's server, say which controller each project has. The names are those in `project.yaml`:
+
+   ```sh
+   bench --site SITE set-config -p forgez_controllers '{"forge-pilot": "https://forgez.example.com"}'
+   bench restart
+   ```
+
+   People's sign-ins go to this address, so nobody can change it from a browser, whatever their role.
+4. On the site, add a **Factory Project** with the project's name and that token. Saving it checks the
+   connection.
+5. Give people a role: **Factory Viewer** reads, **Factory User** also writes requirements, and
    **Factory Manager** also manages projects. To limit someone to some projects, give them user
    permissions for those.
 

@@ -35,12 +35,16 @@ class TestFactory(IntegrationTestCase):
             self.addCleanup(patched.stop)
         self.addCleanup(frappe.db.rollback)
         self.addCleanup(frappe.set_user, "Administrator")
+        address = "https://forgez.example.com/"
+        known = {"pilot": address, "second": address, "pilot-a": address}
+        config = patch.dict(frappe.local.conf, {"forgez_controllers": known})
+        config.start()
+        self.addCleanup(config.stop)
         with patch("software_factory.sync.frappe.enqueue"):
             self.project = frappe.get_doc(
                 {
                     "doctype": "Factory Project",
                     "project_id": "pilot",
-                    "controller_url": "https://forgez.example.com/",
                     "reader_token": "reader-token",
                 }
             ).insert()
@@ -78,7 +82,6 @@ class TestFactory(IntegrationTestCase):
     def test_a_project_is_checked_when_it_is_saved(self) -> None:
         self.assertEqual(self.project.controller_url, "https://forgez.example.com")
         for field, value, message in (
-            ("controller_url", "ftp://x", "must start with"),
             ("reader_token", "wrong", "unknown operator token"),
             ("reader_token", "rahul-token", "read access only"),
         ):
@@ -270,9 +273,54 @@ class TestFactory(IntegrationTestCase):
         with self.assertRaisesRegex(frappe.PermissionError, "Sign in"):
             actions.act_on_project("pilot", "halt")
 
+    def test_only_the_configuration_says_where_tokens_go(self) -> None:
+        self.forgez.task()
+        self.sync()
+        access.sign_in("pilot", "rahul-token")
+        elsewhere = "https://elsewhere.example.com"
+        doc = frappe.get_doc("Factory Project", "pilot")
+        doc.controller_url = elsewhere
+        with patch("software_factory.sync.frappe.enqueue"):
+            doc.save()
+        self.assertEqual(doc.controller_url, "https://forgez.example.com")
+        # Not even a value that got into the database another way.
+        doc.db_set("controller_url", elsewhere)
+        self.forgez.addresses.clear()
+        access.sign_in("pilot", "rahul-token")
+        actions.act_on_work_order(ORDER, "approve", 1)
+        self.sync()
+        access.sign_out("pilot")
+        self.assertEqual(self.forgez.addresses, {"https://forgez.example.com"})
+
+        new = {"doctype": "Factory Project", "project_id": "new", "reader_token": "reader-token"}
+        new["controller_url"] = elsewhere
+        with self.assertRaisesRegex(frappe.ValidationError, "administrator"):
+            frappe.get_doc(new).insert()
+        with patch.dict(frappe.local.conf, {"forgez_controllers": {}}):
+            self.forgez.calls.clear()
+            with self.assertRaisesRegex(frappe.ValidationError, "administrator"):
+                access.sign_in("pilot", "rahul-token")
+            with patch.object(frappe, "log_error"), patch.object(frappe.db, "rollback"):
+                sync.sync_project("pilot")
+            self.assertEqual(self.forgez.calls, [])
+
+    def test_a_sign_in_belongs_to_one_person_and_project(self) -> None:
+        with patch("software_factory.sync.frappe.enqueue"):
+            self.forgez.project = "pilot-a"
+            frappe.copy_doc(self.project).update(
+                {"project_id": "pilot-a", "reader_token": "reader-token"}
+            ).insert()
+        first = person("b@example.com", "Factory User")
+        second = person("a-b@example.com", "Factory User")
+        frappe.set_user(first)
+        access.sign_in("pilot-a", "rahul-token")
+        frappe.set_user(second)
+        self.assertIsNone(access.signed_in("pilot"))
+        self.assertRaises(frappe.PermissionError, access.as_person, "pilot")
+
     def test_only_a_session_is_kept_and_it_ends(self) -> None:
         access.sign_in("pilot", "rahul-token")
-        doc = frappe.get_doc("Factory Sign In", access.sign_in_name("pilot"))
+        doc = frappe.get_doc("Factory Sign In", access.signed_in("pilot")["name"])
         self.assertEqual(doc.get_password("session"), "session-rahul-token")
         doc.db_set("expires_at", "2020-01-01")
         self.assertIsNone(access.signed_in("pilot"))

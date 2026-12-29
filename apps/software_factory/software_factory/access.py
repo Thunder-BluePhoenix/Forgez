@@ -14,7 +14,7 @@ from frappe import _
 from frappe.utils import escape_html, now_datetime
 from frappe.utils.password import get_decrypted_password
 
-from software_factory.client import Controller, ControllerError
+from software_factory.client import Controller, ControllerError, check_url
 
 ROLES = {"Factory Viewer", "Factory User", "Factory Manager", "System Manager"}
 
@@ -23,26 +23,46 @@ def can_open_app() -> bool:
     return bool(ROLES & set(frappe.get_roles()))
 
 
-def sign_in_name(project: str) -> str:
-    return f"{project}-{frappe.session.user}"
+def connect(project: str, token: str) -> Controller:
+    """The project's controller. Every token this app sends goes through here.
+
+    Its address is in the site's configuration, which only the server's administrator can change.
+    """
+    addresses = frappe.conf.get("forgez_controllers") or {}
+    if project not in addresses:
+        raise ControllerError(
+            f"the server's administrator has to add {project} to forgez_controllers first"
+        )
+    try:
+        return Controller(check_url(addresses[project]), token)
+    except ValueError as error:
+        raise ControllerError(f"forgez_controllers: {error}") from error
+
+
+def _sign_in_of(project: str) -> dict[str, str]:
+    return {"project": project, "user": frappe.session.user}
 
 
 def signed_in(project: str) -> dict[str, str] | None:
     """The person's name and access level in ForgeZ, while their session lasts."""
     return frappe.db.get_value(
         "Factory Sign In",
-        {"name": sign_in_name(project), "expires_at": (">", now_datetime())},
-        ["operator", "access", "expires_at"],
+        {**_sign_in_of(project), "expires_at": (">", now_datetime())},
+        ["name", "operator", "access", "expires_at"],
         as_dict=True,
     )
 
 
 def as_person(project: str) -> Controller:
     """The project's controller, with the session of whoever sent this request."""
-    if not signed_in(project):
+    mine = signed_in(project)
+    if not mine:
         frappe.throw(_("Sign in to ForgeZ first."), frappe.PermissionError)
-    session = get_decrypted_password("Factory Sign In", sign_in_name(project), "session")
-    return Controller(frappe.db.get_value("Factory Project", project, "controller_url"), session)
+    session = get_decrypted_password("Factory Sign In", mine.name, "session")
+    try:
+        return connect(project, session)
+    except ControllerError as error:
+        refuse(error)
 
 
 def refuse(error: ControllerError) -> None:
@@ -63,8 +83,8 @@ def readable_project(project: str) -> Any:
 def sign_in(project: str, token: str) -> dict[str, Any]:
     doc = readable_project(project)
     try:
-        made = Controller(doc.controller_url, token.strip()).post("/sessions")
-        me = Controller(doc.controller_url, made["token"]).get("/me")
+        made = connect(doc.name, token.strip()).post("/sessions")
+        me = connect(doc.name, made["token"]).get("/me")
     except ControllerError as error:
         if error.status == 401:
             frappe.throw(_("ForgeZ does not know this token."), title=_("Not signed in"))
@@ -72,15 +92,14 @@ def sign_in(project: str, token: str) -> dict[str, Any]:
     if me["project"] != doc.name:
         frappe.throw(_("That controller runs another project."))
     values = {
-        "user": frappe.session.user,
-        "project": doc.name,
+        **_sign_in_of(doc.name),
         "session": made["token"],
         "operator": me["name"],
         "access": me["access"],
         "expires_at": now_datetime() + timedelta(seconds=made["expires_in"]),
     }
-    name = sign_in_name(doc.name)
-    if frappe.db.exists("Factory Sign In", name):
+    name = frappe.db.exists("Factory Sign In", _sign_in_of(doc.name))
+    if name:
         frappe.get_doc("Factory Sign In", name).update(values).save(ignore_permissions=True)
     else:
         frappe.get_doc({"doctype": "Factory Sign In", **values}).insert(ignore_permissions=True)
@@ -97,10 +116,5 @@ def sign_out(project: str) -> None:
             # An unknown session has ended. Otherwise it would still work, so keep it and say so.
             if error.status != 401:
                 refuse(error)
-    frappe.delete_doc(
-        "Factory Sign In",
-        sign_in_name(project),
-        ignore_permissions=True,
-        ignore_missing=True,
-        delete_permanently=True,
-    )
+    for name in frappe.get_all("Factory Sign In", _sign_in_of(project), pluck="name"):
+        frappe.delete_doc("Factory Sign In", name, ignore_permissions=True, delete_permanently=True)

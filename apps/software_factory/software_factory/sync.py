@@ -16,6 +16,7 @@ import frappe
 from frappe.utils import cstr, get_system_timezone, now_datetime
 
 from software_factory import mirror
+from software_factory.access import connect
 from software_factory.client import Controller, ControllerError
 
 ORDER = "Factory Work Order"
@@ -49,8 +50,8 @@ def sync_project(project: str) -> None:
     doc = frappe.get_doc("Factory Project", project)
     if not doc.following:
         return
-    controller = Controller(doc.controller_url, doc.get_password("reader_token"))
     try:
+        controller = connect(doc.name, doc.get_password("reader_token"))
         with writing():
             warning = Sync(doc, controller).run()
         doc.db_set({"last_synced_at": now_datetime(), "last_error": warning}, update_modified=False)
