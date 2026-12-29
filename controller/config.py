@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -19,13 +19,27 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 ALWAYS_PROTECTED = (
     ".gitea/**",
     ".github/**",
-    ".omp/**",
-    ".claude/**",
+    ".gitmodules",
+    # What an agent program reads as instructions. A change here would steer the next agent.
+    "**/.agent/**",
+    "**/.agents/**",
+    "**/.omp/**",
+    "**/.pi/**",
+    "**/.claude/**",
+    "**/.codex/**",
+    "**/.cursor/**",
+    "**/.gemini/**",
+    "**/.mcp.json",
     "**/AGENTS.md",
     "**/CLAUDE.md",
+    "**/GEMINI.md",
+    # What decides how the tests run.
     "**/.gitattributes",
     "**/conftest.py",
     "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
     "**/tox.ini",
 )
 
@@ -122,6 +136,9 @@ class Routing(Strict):
 class Sandbox(Strict):
     mode: Literal["bubblewrap", "none"] = "bubblewrap"
     read_only: list[Path] = []
+    # What an agent may reach besides its model's provider: "host" or "host:port". Anything it can
+    # read, it can send there.
+    hosts: list[Annotated[str, Field(pattern=r"^[A-Za-z0-9.-]+(:\d{1,5})?$")]] = []
     # Must be set to run agents with no isolation from the controller's files.
     i_accept_no_isolation: bool = False
 
@@ -360,6 +377,21 @@ def load_config(path: Path) -> Config:
 
 class MissingSecret(RuntimeError):
     pass
+
+
+SHORTEST_TOKEN = 16
+
+
+def access_tokens(names: dict[str, str]) -> dict[str, str]:
+    """The secrets that open ForgeZ, by who holds them. Each must be hard to guess and its own."""
+    found = {who: secret(name) for who, name in names.items()}
+    for who, value in found.items():
+        if len(value) < SHORTEST_TOKEN:
+            raise MissingSecret(f"{names[who]} needs at least {SHORTEST_TOKEN} characters")
+        for other in found:
+            if other != who and found[other] == value:
+                raise MissingSecret(f"{names[who]} and {names[other]} must differ")
+    return found
 
 
 def secret(name: str) -> str:

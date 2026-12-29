@@ -4,7 +4,16 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from controller.config import Access, Config, ModelProfile, Sandbox, load_config
+from controller.config import (
+    Access,
+    Config,
+    MissingSecret,
+    ModelProfile,
+    Sandbox,
+    access_tokens,
+    load_config,
+)
+from controller.policy import matches
 from staging.config import load as load_staging
 from tests.conftest import make_config
 
@@ -72,3 +81,38 @@ def test_the_example_configs_are_valid() -> None:
     staging = load_staging(root / "infra/staging/staging.yaml")
     assert staging.token_env == config.release.token_env
     assert (staging.gitea.repo, staging.gitea.reviewers) == (config.repo, config.gitea.reviewers)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".agents/SYSTEM.md",
+        ".agent/rules/x.md",
+        "app/.omp/RULES.md",
+        ".gitmodules",
+        ".mcp.json",
+        "app/pytest.toml",
+        ".gitea/workflows/bench.yml",
+    ],
+)
+def test_what_steers_agents_and_tests_is_always_protected(tmp_path: Path, path: str) -> None:
+    assert matches(path, make_config(tmp_path).all_protected)
+
+
+def test_tokens_must_be_long_and_different(monkeypatch: pytest.MonkeyPatch) -> None:
+    names = {"operator a": "TOKEN_A", "webhook": "HOOK"}
+    monkeypatch.setenv("TOKEN_A", "a" * 16)
+    monkeypatch.setenv("HOOK", "short")
+    with pytest.raises(MissingSecret, match="HOOK needs at least 16"):
+        access_tokens(names)
+    monkeypatch.setenv("HOOK", "a" * 16)
+    with pytest.raises(MissingSecret, match="must differ"):
+        access_tokens(names)
+    monkeypatch.setenv("HOOK", "b" * 16)
+    assert access_tokens(names) == {"operator a": "a" * 16, "webhook": "b" * 16}
+
+
+@pytest.mark.parametrize("host", ["https://pypi.org", "*.example.com", "a b", "x:port"])
+def test_a_host_for_the_sandbox_is_only_a_name(host: str) -> None:
+    with pytest.raises(ValidationError):
+        Sandbox(hosts=[host])

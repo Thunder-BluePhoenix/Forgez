@@ -1,6 +1,8 @@
 """The setup command's decisions. The machine itself is not touched here."""
 
+import re
 import subprocess
+import tomllib
 from pathlib import Path
 
 import httpx
@@ -167,6 +169,7 @@ def test_main_is_protected_and_the_webhook_is_added_once() -> None:
     rule = sent["branch_protections"]
     assert rule["enable_push"] is False and rule["required_approvals"] == 1
     assert rule["merge_whitelist_usernames"] == ["asha"]
+    assert rule["enable_approvals_whitelist"] and rule["approvals_whitelist_username"] == ["asha"]
     assert QA_CHECK in rule["status_check_contexts"] and len(rule["status_check_contexts"]) == 5
     assert sent["hooks"]["config"]["secret"] == "secret"
 
@@ -183,6 +186,17 @@ def test_the_installers_are_valid() -> None:
     subprocess.run(["sh", "-n", ROOT / "install.sh"], check=True)
     # Windows PowerShell 5.1 reads a file without a mark as an old code page.
     assert (ROOT / "install.ps1").read_text().isascii()
+
+
+def test_every_installed_package_is_pinned_with_its_checksum() -> None:
+    entries = re.split(r"\n(?=[a-z])", (ROOT / "requirements.lock").read_text())[1:]
+    locked = {entry.partition("==")[0] for entry in entries}
+    assert all(re.match(r"[\w-]+==\S+.*--hash=sha256:", entry, re.DOTALL) for entry in entries)
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    wanted = project["project"]["dependencies"] + project["build-system"]["requires"]
+    wanted += project["project"]["optional-dependencies"]["discord"]
+    names = {re.split(r"[<>=]", item)[0].replace(".", "-") for item in wanted}
+    assert names <= locked
 
 
 def test_localhost_leads_to_the_port_of_gitea() -> None:

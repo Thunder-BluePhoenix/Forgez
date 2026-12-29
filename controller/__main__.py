@@ -17,9 +17,9 @@ from adapters.notify import LogNotifier
 from adapters.omp import OmpRunner
 from controller.api import create_app
 from controller.check import check_models
-from controller.config import MissingSecret, load_config, secret
+from controller.config import access_tokens, load_config, secret
 from controller.engine import Engine
-from controller.service import claim, configuring, notify
+from controller.service import claim, configuring, keep_private, notify
 from controller.store import Store
 from controller.workspace import Workspace
 
@@ -46,6 +46,7 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    keep_private()
 
     with configuring():
         config = load_config(args.config)
@@ -56,11 +57,13 @@ def main() -> None:
 
     with configuring():
         token = secret(config.gitea.token_env)
-        operators = {name: secret(who.token_env) for name, who in config.operators.items()}
-        webhook_secret = secret(config.gitea.webhook_secret_env)
-        staging_token = secret(config.release.token_env) if config.release else ""
-        if staging_token in operators.values():
-            raise MissingSecret("the staging service needs a token of its own, not a person's")
+        names = {f"operator {name}": who.token_env for name, who in config.operators.items()}
+        names["webhook"] = config.gitea.webhook_secret_env
+        if config.release:
+            names["staging"] = config.release.token_env
+        tokens = access_tokens(names)
+        operators = {name: tokens[f"operator {name}"] for name in config.operators}
+        webhook_secret, staging_token = tokens["webhook"], tokens.get("staging", "")
 
     lock = claim(config.data_dir, "controller")
 

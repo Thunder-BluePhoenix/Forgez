@@ -30,6 +30,10 @@ KillMode=mixed
 TimeoutStopSec=2min
 # If an agent uses up the memory, lose the agent and not the controller.
 OOMPolicy=continue
+# Leave room for the rest of the machine, whatever an agent starts.
+MemoryMax=80%
+TasksMax=4096
+LimitCORE=0
 
 # bubblewrap must still be able to build its own sandbox inside this one. That rules out
 # RestrictNamespaces, ProtectKernelTunables and the other settings that cover parts of /proc.

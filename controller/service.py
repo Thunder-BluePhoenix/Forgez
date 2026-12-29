@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import fcntl
 import os
 import socket
@@ -20,6 +21,16 @@ from controller.config import MissingSecret
 STALL_SECONDS = 600
 # EX_CONFIG. The units do not restart after it, because a restart cannot fix the config.
 EXIT_CONFIG = 78
+PR_SET_DUMPABLE = 4  # from <linux/prctl.h>
+
+
+def keep_private() -> None:
+    """Keep other programs of the same user from reading this process's memory and secrets.
+
+    Programs that it starts are not covered.
+    """
+    if sys.platform == "linux":
+        ctypes.CDLL(None).prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)
 
 
 def notify(message: str) -> None:
